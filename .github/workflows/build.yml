@@ -4,6 +4,13 @@ on:
   push:
   workflow_dispatch:
 
+# Each job attaches its installer + proof to a prerelease named after the commit,
+# so finished builds are downloadable even while another runner is still queued.
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
   # Engine tests + plugin check on Linux (fast gate)
   linux:
@@ -30,6 +37,16 @@ jobs:
           curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip && unzip -q pv.zip
           xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --timeout-ms 1800000 --output-dir logs-linux \
             build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3
+      - name: Zip proof
+        if: always()
+        run: zip -qr MANNA-Linux-Proof.zip check-output logs-linux || true
+      - name: Publish to prerelease
+        if: always()
+        shell: bash
+        run: |
+          TAG="build-${GITHUB_SHA::7}"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "MANNA test build ${GITHUB_SHA::7}" --notes "Automated test build (not a public release)" -R "$GITHUB_REPOSITORY" || true
+          for f in MANNA-Linux-Proof.zip; do [ -e "$f" ] && gh release upload "$TAG" "$f" --clobber -R "$GITHUB_REPOSITORY" || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,6 +105,18 @@ jobs:
             --output-dir logs-vst3 /Library/Audio/Plug-Ins/VST3/MANNA.vst3
           pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --timeout-ms 1800000 \
             --output-dir logs-au /Library/Audio/Plug-Ins/Components/MANNA.component
+      - name: Zip proof
+        if: always()
+        run: |
+          cp MANNA-Mac-Installer.pkg "MANNA-Mac-Installer-${{ matrix.runner }}.pkg" || true
+          zip -qr "MANNA-Mac-Proof-${{ matrix.runner }}.zip" auval.txt logs-* check-output || true
+      - name: Publish to prerelease
+        if: always()
+        shell: bash
+        run: |
+          TAG="build-${GITHUB_SHA::7}"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "MANNA test build ${GITHUB_SHA::7}" --notes "Automated test build (not a public release)" -R "$GITHUB_REPOSITORY" || true
+          for f in "MANNA-Mac-Installer-${{ matrix.runner }}.pkg" "MANNA-Mac-Proof-${{ matrix.runner }}.zip"; do [ -e "$f" ] && gh release upload "$TAG" "$f" --clobber -R "$GITHUB_REPOSITORY" || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -138,6 +167,17 @@ jobs:
           curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
           7z x -y pv.zip -opv > /dev/null
           ./pv/pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 1800000 --output-dir logs-vst3 pkg/MANNA.vst3
+      - name: Zip proof
+        if: always()
+        shell: bash
+        run: 7z a MANNA-Windows-Proof.zip logs-vst3 check-output > /dev/null || true
+      - name: Publish to prerelease
+        if: always()
+        shell: bash
+        run: |
+          TAG="build-${GITHUB_SHA::7}"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "MANNA test build ${GITHUB_SHA::7}" --notes "Automated test build (not a public release)" -R "$GITHUB_REPOSITORY" || true
+          for f in MANNA-Windows.zip MANNA-Windows-Proof.zip; do [ -e "$f" ] && gh release upload "$TAG" "$f" --clobber -R "$GITHUB_REPOSITORY" || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
