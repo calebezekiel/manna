@@ -1,7 +1,8 @@
-# MANNA DSP core (v0.1, engine only)
+# MANNA 0.9 (316) - free sidechain shaper + gate, VST3 + AU
 
 Free 316 sidechain volume shaper + trance gate. This folder is the framework-free
-C++17 audio engine with its test suite and CPU benchmark. No plugin UI yet.
+C++17 audio engine (src/), the thin JUCE 8 plugin layer + UI (plugin/), tests, and CI (.github/).
+Plugin build: cmake -S . -B build-plugin -DMANNA_PLUGIN=ON && cmake --build build-plugin; then run MannaCheck.
 
 ## Build and verify
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
