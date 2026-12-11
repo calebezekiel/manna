@@ -39,7 +39,13 @@ jobs:
             logs-linux
 
   mac:
-    runs-on: macos-15
+    # Two Mac pools (Apple Silicon + Intel); both build the same universal binary, so
+    # whichever machine frees up first delivers the installer.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Engine tests
@@ -65,7 +71,7 @@ jobs:
           productbuild --package vst3.pkg --package au.pkg MANNA-Mac-Installer.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: MANNA-Mac-Installer
+          name: MANNA-Mac-Installer-${{ matrix.runner }}
           path: MANNA-Mac-Installer.pkg
       - name: Install + auval
         run: |
@@ -85,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: MANNA-Mac-Proof
+          name: MANNA-Mac-Proof-${{ matrix.runner }}
           path: |
             auval.txt
             logs-*
