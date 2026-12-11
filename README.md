@@ -1,0 +1,31 @@
+# MANNA DSP core (v0.1, engine only)
+
+Free 316 sidechain volume shaper + trance gate. This folder is the framework-free
+C++17 audio engine with its test suite and CPU benchmark. No plugin UI yet.
+
+## Build and verify
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build -j
+    ./build/manna_tests     # 64 checks, exits non-zero on any failure
+    ./build/manna_bench     # CPU per instance
+    # sanitizers: -DMANNA_SANITIZE=address,undefined   or   -DMANNA_SANITIZE=thread
+
+## Where things live
+| File | What |
+|---|---|
+| src/EnvelopeLUT.* | 2048-point spline LUT: rasterize (message thread), linear read (audio thread), lock-free triple buffer hand-off |
+| src/Smoother.h | 2.0 ms one-pole gain smoother (anti-click) + gate attack/release smoother |
+| src/Crossover.h | Zero-latency LR4 crossover (TPT state-variable filters) |
+| src/TriggerDetector.* | Sidechain kick detection, Auto-Fit Kick (-30 dB decay + kick pitch -> crossover suggestion) |
+| src/MannaEngine.* | Engine: tempo sync, pre-duck, AUTO switching, MIDI triggers, gate, band gains, silence fast path, GUI FIFO |
+| src/SpscFifo.h | Lock-free waveform/envelope FIFO for the GUI |
+| src/NoDenormals.h | CPU flush-to-zero guard + state flushing |
+| src/Presets.* | 12 factory presets (first drafts, tune by ear) |
+| tests/test_main.cpp | Test suite |
+| bench/bench.cpp | CPU benchmark |
+
+## Plugin integration (next phase)
+The JUCE 8 / shared-316-core adapter maps AudioPlayHead -> TransportInfo,
+MIDI note-ons -> trigger offsets, APVTS params -> EngineParams atomics, and
+Auto-Fit results -> the saved Length/Crossover parameters. Threading contract
+is documented at the top of src/MannaEngine.h.

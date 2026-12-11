@@ -1,0 +1,141 @@
+// MANNA DSP core - the engine.
+//
+// Framework-free C++17 so it can drop into the shared 316 plugin core (OMEGA)
+// or a thin JUCE 8 AudioProcessor. The JUCE adapter maps:
+//   AudioPlayHead::PositionInfo -> TransportInfo
+//   MidiBuffer note-ons         -> triggerOffsets[]
+//   APVTS parameters            -> EngineParams atomics (message/any thread)
+//   Curve editor / presets      -> setCurve()  (message thread)
+//
+// THREADING CONTRACT
+//   prepare(), setCurve(), requestAutoFit(), pollAutoFit(), popVisual(): message thread.
+//   process(): audio thread. No allocation, no locks, no blocking, no I/O.
+//   params(): atomics, any thread.
+//
+// SIGNAL FLOW (per sample, see process())
+//   envelope source  : Sync LFO (LUT @ host beat phase + pre-duck)
+//                      Trigger (LUT @ time since sidechain/MIDI hit)
+//                      Gate (step pattern with attack/release)
+//   AUTO             : 20 ms crossfade Sync <-> Trigger when a sidechain/MIDI
+//                      hit has been seen in the last 2 s
+//   gains            : gLow = 1 - depth*lowDepth*(1-env), gHigh likewise,
+//                      each through a 2 ms one-pole smoother (anti-click)
+//   audio            : equal band depths -> x*gain (transparent, no crossover)
+//                      else LR4 split -> low*gLow + high*gHigh (Solo Low mutes high)
+//                      20 ms crossfade between the two paths
+// Shaping gains are always <= 1. Auto gain (default on) then trims level slowly
+// (-3..+6 dB) toward the dry RMS, capped so long-term output peak <= dry peak.
+#pragma once
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include "Crossover.h"
+#include "EnvelopeLUT.h"
+#include "Smoother.h"
+#include "SpscFifo.h"
+#include "TriggerDetector.h"
+
+namespace manna {
+
+constexpr int kMaxChannels = 8;
+
+enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4 };
+enum class Division : int { Quarter = 0, Eighth, Sixteenth, DottedEighth, Half, Bar, ThirtySecond };
+
+double divisionBeats(Division d) noexcept;
+
+struct TransportInfo {
+    bool hasTempo = false;      // host supplied a tempo
+    bool playing = false;       // host transport running (ppq valid)
+    double bpm = 120.0;
+    double ppqAtBlockStart = 0.0;
+};
+
+struct EngineParams {
+    std::atomic<int>   mode{static_cast<int>(Mode::Auto)};
+    std::atomic<int>   division{static_cast<int>(Division::Quarter)};
+    std::atomic<float> depth{1.0f};          // master 0..1
+    std::atomic<float> lowDepth{1.0f};       // 0..1
+    std::atomic<float> highDepth{0.5f};      // 0..1
+    std::atomic<float> crossoverHz{150.0f};
+    std::atomic<bool>  soloLow{false};
+    std::atomic<float> lengthMs{0.0f};       // 0 = one full division; else envelope plays over this time (Auto-Fit writes it)
+    std::atomic<bool>  autoPreDuck{true};    // ~3 ms early when the low band ducks hard
+    std::atomic<float> userOffsetMs{0.0f};   // -20..+20 ms, positive = earlier
+    std::atomic<float> scThresholdDb{-40.0f};
+    std::atomic<bool>  kickFocus{true};
+    // Gate
+    std::atomic<uint32_t> gatePattern{0xAAAAu}; // bit i = step i open
+    std::atomic<int>   gateSteps{16};            // 1..32
+    std::atomic<int>   gateDivision{static_cast<int>(Division::Sixteenth)};
+    std::atomic<float> gateAttackMs{1.0f};
+    std::atomic<float> gateReleaseMs{10.0f};
+    // Headroom (316 rule): slow auto gain that keeps level consistent with the dry
+    // input but never lets the long-term output peak exceed the dry peak.
+    std::atomic<bool>  autoGain{true};
+};
+
+struct VisualFrame { float inPeak, scPeak, outPeak, gainLow; }; // one per 64 samples
+
+class MannaEngine {
+public:
+    MannaEngine();
+    void prepare(double sampleRate, int maxBlockSize, int numChannels) noexcept;
+    void reset() noexcept;
+
+    EngineParams& params() noexcept { return p; }
+    void setCurve(const CurveSpec& spec) noexcept;   // message thread
+    void requestAutoFit(int hits = 4) noexcept { detector.requestAutoFit(hits); }
+    bool pollAutoFit(AutoFitResult& r) noexcept { return detector.pollAutoFit(r); }
+    bool autoFitBusy() const noexcept { return detector.autoFitBusy(); }
+    bool popVisual(VisualFrame& f) noexcept { return visuals.pop(f); }
+
+    // Audio thread. io: numChannels in-place buffers. sidechain may be null.
+    // triggerOffsets: sorted sample offsets of MIDI note-ons in this block.
+    // gainOut / gainHighOut (optional, n floats): smoothed band gains, for tests/metering.
+    void process(float* const* io, int numChannels,
+                 const float* const* sidechain, int numSidechainChannels,
+                 int numSamples, const TransportInfo& transport,
+                 const int* triggerOffsets = nullptr, int numTriggers = 0,
+                 float* gainOut = nullptr, float* gainHighOut = nullptr) noexcept;
+
+    // Test hooks
+    void setCpuDenormalGuard(bool on) noexcept { cpuDenormalGuard = on; }
+    bool hasSubnormalState() const noexcept;
+    float preDuckMsInUse() const noexcept { return lastPreDuckMs; }
+
+private:
+    void recoverIfNonFinite() noexcept;
+
+    EngineParams p;
+    LutTripleBuffer lut;
+    LR4Crossover xover[kMaxChannels];
+    TriggerDetector detector;
+    OnePoleSmoother gainLow, gainHigh;
+    AttackReleaseSmoother gate;
+    SpscFifo<VisualFrame, 1024> visuals;
+
+    double sr = 48000.0;
+    double beatPos = 0.0;          // internal musical clock (beats)
+    int64_t sinceTrigger = int64_t(1) << 40;     // samples since last applied trigger
+    int64_t sinceAnyHit = int64_t(1) << 40;      // samples since any SC/MIDI hit (AUTO presence)
+    float trigMix = 0.0f, gateMix = 0.0f, splitMix = 1.0f, mixStep = 0.0f;
+    int64_t presenceHold = 96000;
+    int64_t silentRun = 0, silenceHoldSamples = 2400;
+    bool cpuDenormalGuard = true;
+    float lastPreDuckMs = 0.0f;
+    // auto gain state (per-sample stats, target refreshed every 32 samples of a global counter
+    // so the result is identical for every host block size)
+    float agMsIn = 0, agMsOut = 0, agPkIn = 0, agPkOut = 0, agTarget = 1, agGain = 1;
+    float agMsCoef = 0, agPkDecay = 0, agSmooth = 0;
+    int agHoldSamples = 0, agHoldIn = 0, agHoldOut = 0, agWarm = 0;
+    float agFall = 0;
+    uint64_t sampleCounter = 0;
+public:
+    float autoGainDb() const noexcept { return 20.0f * std::log10(agGain); }
+private:
+    // visual accumulators
+    int visCount = 0; float visIn = 0, visSc = 0, visOut = 0;
+};
+
+} // namespace manna

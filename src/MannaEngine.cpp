@@ -1,0 +1,301 @@
+#include "MannaEngine.h"
+#include <cmath>
+
+namespace manna {
+
+double divisionBeats(Division d) noexcept {
+    switch (d) {
+        case Division::Quarter:      return 1.0;
+        case Division::Eighth:       return 0.5;
+        case Division::Sixteenth:    return 0.25;
+        case Division::DottedEighth: return 0.75;
+        case Division::Half:         return 2.0;
+        case Division::Bar:          return 4.0;
+        case Division::ThirtySecond: return 0.125;
+    }
+    return 1.0;
+}
+
+static inline float clampf(float v, float lo, float hi) noexcept {
+    return !(v == v) ? lo : (v < lo ? lo : (v > hi ? hi : v));
+}
+
+MannaEngine::MannaEngine() {
+    // Default curve: classic pump (full duck at the beat, smooth recovery).
+    CurveSpec c;
+    c.points[0] = {0.0f, 0.0f}; c.points[1] = {0.05f, 0.0f};
+    c.points[2] = {0.55f, 0.95f}; c.points[3] = {1.0f, 1.0f};
+    c.count = 4; c.tension = 0.0f;
+    setCurve(c);
+    prepare(48000.0, 512, 2);
+}
+
+void MannaEngine::prepare(double sampleRate, int /*maxBlockSize*/, int /*numChannels*/) noexcept {
+    sr = sampleRate > 1000.0 ? sampleRate : 48000.0;
+    for (auto& x : xover) x.prepare(sr);
+    detector.prepare(sr);
+    gainLow.prepare(sr, 2.0);   // 2.0 ms slew (spec)
+    gainHigh.prepare(sr, 2.0);
+    gate.prepare(sr, 1.0, 10.0);
+    mixStep = static_cast<float>(1.0 / (0.020 * sr)); // 20 ms AUTO crossfade
+    presenceHold = static_cast<int64_t>(2.0 * sr);
+    silenceHoldSamples = static_cast<int64_t>(0.05 * sr);
+    agMsCoef = static_cast<float>(1.0 - std::exp(-1.0 / (3.0 * sr)));   // 3 s loudness window
+    agPkDecay = static_cast<float>(std::exp(-1.0 / (1.5 * sr)));        // release after the hold
+    agHoldSamples = static_cast<int>(3.0 * sr);                          // 3 s peak hold
+    agSmooth = static_cast<float>(1.0 - std::exp(-1.0 / (1.0 * sr)));   // 1 s upward glide
+    agFall = static_cast<float>(1.0 - std::exp(-1.0 / (0.02 * sr)));    // 20 ms downward
+    reset();
+}
+
+void MannaEngine::reset() noexcept {
+    for (auto& x : xover) x.reset();
+    detector.reset();
+    gainLow.reset(1.0f); gainHigh.reset(1.0f); gate.reset(1.0f);
+    beatPos = 0.0;
+    sinceTrigger = sinceAnyHit = int64_t(1) << 40;
+    const Mode m = static_cast<Mode>(p.mode.load());
+    trigMix = (m == Mode::Sidechain || m == Mode::Midi) ? 1.0f : 0.0f;
+    gateMix = (m == Mode::Gate) ? 1.0f : 0.0f;
+    {
+        const float d = p.depth.load(), dl = d * p.lowDepth.load(), dh = d * p.highDepth.load();
+        splitMix = (p.soloLow.load() || std::fabs(dl - dh) > 1e-6f) ? 1.0f : 0.0f;
+    }
+    visCount = 0; visIn = visSc = visOut = 0;
+    agMsIn = agMsOut = agPkIn = agPkOut = 0; agTarget = agGain = 1; sampleCounter = 0; agHoldIn = agHoldOut = 0; agWarm = 0; silentRun = 0;
+}
+
+void MannaEngine::setCurve(const CurveSpec& spec) noexcept {
+    rasterizeCurve(spec, lut.backBuffer());
+    lut.publish();
+}
+
+bool MannaEngine::hasSubnormalState() const noexcept {
+    for (const auto& x : xover) if (x.hasSubnormal()) return true;
+    auto sub = [](float v) { return std::fpclassify(v) == FP_SUBNORMAL; };
+    return sub(gainLow.current()) || sub(gainHigh.current()) || sub(gate.current()) || sub(detector.envelope());
+}
+
+void MannaEngine::recoverIfNonFinite() noexcept {
+    // A NaN/Inf from the host must not poison recursive state forever.
+    for (auto& x : xover) { if (!x.finite()) x.reset(); else x.flush(); }
+    if (!detector.finite()) detector.reset(); else detector.flush();
+    if (!std::isfinite(gainLow.current())) gainLow.reset(1.0f);
+    if (!std::isfinite(gainHigh.current())) gainHigh.reset(1.0f);
+    if (!std::isfinite(beatPos)) beatPos = 0.0;
+    if (!std::isfinite(agMsIn) || !std::isfinite(agMsOut) || !std::isfinite(agPkIn) || !std::isfinite(agPkOut) || !std::isfinite(agGain)) {
+        agMsIn = agMsOut = agPkIn = agPkOut = 0; agTarget = agGain = 1;
+    }
+    agMsIn = flushTiny(agMsIn); agMsOut = flushTiny(agMsOut); agPkIn = flushTiny(agPkIn); agPkOut = flushTiny(agPkOut);
+}
+
+void MannaEngine::process(float* const* io, int numChannels,
+                          const float* const* sc, int numSc,
+                          int n, const TransportInfo& tr,
+                          const int* trig, int numTrig, float* gainOut, float* gainHighOut) noexcept {
+    if (n <= 0 || io == nullptr) return;
+    ScopedNoDenormals ftz(cpuDenormalGuard);
+    const int nch = numChannels < 0 ? 0 : (numChannels > kMaxChannels ? kMaxChannels : numChannels);
+    const int nsc = (sc == nullptr || numSc < 0) ? 0 : (numSc > kMaxChannels ? kMaxChannels : numSc);
+    if (trig == nullptr) numTrig = 0;
+
+    // ---- Block-rate parameter snapshot (relaxed atomics: lock-free) ----
+    const LutTable& table = lut.acquire();
+    const Mode mode = static_cast<Mode>(p.mode.load(std::memory_order_relaxed));
+    const int divIdx = p.division.load(std::memory_order_relaxed);
+    const double divBeats = divisionBeats(static_cast<Division>(divIdx < 0 || divIdx > 6 ? 0 : divIdx));
+    const float depth = clampf(p.depth.load(std::memory_order_relaxed), 0.f, 1.f);
+    const float dLow = depth * clampf(p.lowDepth.load(std::memory_order_relaxed), 0.f, 1.f);
+    const float dHigh = depth * clampf(p.highDepth.load(std::memory_order_relaxed), 0.f, 1.f);
+    const bool soloLow = p.soloLow.load(std::memory_order_relaxed);
+    const float xoHz = p.crossoverHz.load(std::memory_order_relaxed);
+    for (int c = 0; c < nch; ++c) xover[c].setFrequency(xoHz);
+    detector.setThresholdDb(clampf(p.scThresholdDb.load(std::memory_order_relaxed), -80.f, 0.f));
+    detector.setKickFocus(p.kickFocus.load(std::memory_order_relaxed));
+    detector.beginBlock();
+
+    double bpm = (tr.hasTempo && tr.bpm >= 20.0 && tr.bpm <= 999.0) ? tr.bpm : 120.0;
+    if (tr.playing && std::isfinite(tr.ppqAtBlockStart)) beatPos = tr.ppqAtBlockStart; // follow host
+    // (transport stopped: internal clock free-runs so live input/auditioning still pumps)
+    const double beatInc = bpm / 60.0 / sr;
+    const double secPerBeat = 60.0 / bpm;
+
+    // Envelope length (Auto-Fit writes lengthMs). Never longer than one division.
+    const double lenMs = clampf(p.lengthMs.load(std::memory_order_relaxed), 0.f, 4000.f);
+    const double divMs = divBeats * secPerBeat * 1000.0;
+    const double effLenMs = (lenMs > 0.0 && lenMs < divMs) ? lenMs : divMs;
+    const double lenOverDiv = effLenMs / divMs;            // (0,1]
+    const float invLenSamples = static_cast<float>(1.0 / (effLenMs * 0.001 * sr));
+
+    // Pre-duck: shift the synced envelope early so the gain is already down
+    // when the kick transient lands. Auto amount scales with low-band depth.
+    const float autoPre = p.autoPreDuck.load(std::memory_order_relaxed) ? 3.0f * clampf(dLow * 2.0f, 0.f, 1.f) : 0.0f;
+    const float preMs = autoPre + clampf(p.userOffsetMs.load(std::memory_order_relaxed), -20.f, 20.f);
+    lastPreDuckMs = preMs;
+    const double offsetBeats = preMs * 0.001 / secPerBeat;
+
+    // Gate
+    const uint32_t gPattern = p.gatePattern.load(std::memory_order_relaxed);
+    int gSteps = p.gateSteps.load(std::memory_order_relaxed);
+    gSteps = gSteps < 1 ? 1 : (gSteps > 32 ? 32 : gSteps);
+    const int gDivIdx = p.gateDivision.load(std::memory_order_relaxed);
+    const double gStepBeats = divisionBeats(static_cast<Division>(gDivIdx < 0 || gDivIdx > 6 ? 2 : gDivIdx));
+    gate.setTimes(clampf(p.gateAttackMs.load(std::memory_order_relaxed), 0.f, 100.f),
+                  clampf(p.gateReleaseMs.load(std::memory_order_relaxed), 0.f, 500.f));
+
+    // Band split only when the bands are treated differently. Equal depths (incl. 0 depth)
+    // = full-band path: bit-transparent, no LR4 phase rotation/peak overshoot, less CPU.
+    const float splitTarget = (soloLow || std::fabs(dLow - dHigh) > 1e-6f) ? 1.0f : 0.0f;
+
+    const bool autoGainOn = p.autoGain.load(std::memory_order_relaxed);
+    const bool useSc = (mode == Mode::Sidechain || mode == Mode::Auto);
+    const bool useMidi = (mode == Mode::Midi || mode == Mode::Auto);
+    const float gateTarget = (mode == Mode::Gate) ? 1.0f : 0.0f;
+
+    // ---- Silence detection (-120 dBFS) ----
+    constexpr float kSilence = 1.0e-6f;
+    float inPeak = 0.f, scPeak = 0.f;
+    for (int c = 0; c < nch; ++c) for (int i = 0; i < n; ++i) { const float a = std::fabs(io[c][i]); if (a > inPeak) inPeak = a; }
+    for (int c = 0; c < nsc; ++c) for (int i = 0; i < n; ++i) { const float a = std::fabs(sc[c][i]); if (a > scPeak) scPeak = a; }
+    const bool scActive = nsc > 0 && !(scPeak < kSilence); // NaN counts as active (then recovered)
+
+    // Only after >= 50 ms of continuous silence: a lone zero sample (or a short gap) is not
+    // silence, and this keeps output identical for every host block size on real material.
+    const bool blockSilent = inPeak < kSilence && !scActive && numTrig == 0;
+    silentRun = blockSilent ? silentRun + n : 0;
+    if (blockSilent && silentRun >= silenceHoldSamples) {
+        // Fast path: nothing to shape. Advance clocks, let state rest, snap
+        // smoothers to the end-of-block target (inaudible: the signal is silent).
+        beatPos += n * beatInc;
+        sampleCounter += static_cast<uint64_t>(n);
+        if (sinceTrigger < (int64_t(1) << 40)) sinceTrigger += n;
+        if (sinceAnyHit < (int64_t(1) << 40)) sinceAnyHit += n;
+        detector.skipSilence(n);
+        for (int c = 0; c < nch; ++c) xover[c].reset();
+        const float tm = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
+                       : (mode == Mode::Auto && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+        trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
+        double cyc = (beatPos + offsetBeats) / divBeats;
+        const float ph = static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv);
+        const float eSync = readLut(table, ph);
+        const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
+        const double gs = std::floor(beatPos / gStepBeats);
+        const int step = static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+        gate.reset(((gPattern >> step) & 1u) ? 1.f : 0.f);
+        float env = eSync + trigMix * (eTrig - eSync);
+        env = env + gateMix * (gate.current() - env);
+        gainLow.reset(1.f - dLow * (1.f - env));
+        gainHigh.reset(soloLow ? 0.f : 1.f - dHigh * (1.f - env));
+        if (gainOut) for (int i = 0; i < n; ++i) gainOut[i] = gainLow.current();
+        if (gainHighOut) for (int i = 0; i < n; ++i) gainHighOut[i] = gainHigh.current();
+        visuals.push({0.f, 0.f, 0.f, gainLow.current()});
+        return;
+    }
+
+    // ---- Main per-sample loop ----
+    int ti = 0;
+    for (int i = 0; i < n; ++i) {
+        // 1. Triggers (sample accurate)
+        bool fire = false;
+        if (scActive) {
+            float s = 0.f;
+            for (int c = 0; c < nsc; ++c) s += sc[c][i];
+            s *= 1.0f / static_cast<float>(nsc);
+            if (detector.process(s)) { sinceAnyHit = 0; if (useSc) fire = true; }
+        }
+        while (ti < numTrig && trig[ti] <= i) { sinceAnyHit = 0; if (useMidi) fire = true; ++ti; }
+        if (fire) sinceTrigger = 0;
+
+        // 2. Envelope sources
+        // +1e-9 beat (~0.5 us): keeps sample-exact boundaries on the same side regardless of
+        // how the host's ppq was rounded, so output is identical for every block size.
+        const double beat = beatPos + i * beatInc + 1e-9;
+        const double cyc = (beat + offsetBeats) / divBeats;
+        const float eSync = readLut(table, static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv));
+        const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
+        const double gs = std::floor(beat / gStepBeats);
+        const int step = static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+        const float eGate = gate.process(((gPattern >> step) & 1u) ? 1.f : 0.f);
+        if (sinceTrigger < (int64_t(1) << 40)) ++sinceTrigger;
+        if (sinceAnyHit < (int64_t(1) << 40)) ++sinceAnyHit;
+
+        // 3. Source selection with click-free crossfades (AUTO = seamless switch)
+        const float tmTarget = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
+                             : (mode == Mode::Auto && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+        if (trigMix < tmTarget) { trigMix += mixStep; if (trigMix > tmTarget) trigMix = tmTarget; }
+        else if (trigMix > tmTarget) { trigMix -= mixStep; if (trigMix < tmTarget) trigMix = tmTarget; }
+        if (gateMix < gateTarget) { gateMix += mixStep; if (gateMix > gateTarget) gateMix = gateTarget; }
+        else if (gateMix > gateTarget) { gateMix -= mixStep; if (gateMix < gateTarget) gateMix = gateTarget; }
+        float env = eSync + trigMix * (eTrig - eSync);
+        env = env + gateMix * (eGate - env);
+
+        // 4. Gains through the 2 ms smoother
+        const float gL = gainLow.process(1.f - dLow * (1.f - env));
+        const float gH = gainHigh.process(soloLow ? 0.f : 1.f - dHigh * (1.f - env));
+        if (gainOut) gainOut[i] = gL;
+        if (gainHighOut) gainHighOut[i] = gH;
+
+        // 5. Audio: full-band gain, or LR4 split with per-band gains (20 ms crossfade between)
+        if (splitMix < splitTarget) { splitMix += mixStep; if (splitMix > splitTarget) splitMix = splitTarget; }
+        else if (splitMix > splitTarget) { splitMix -= mixStep; if (splitMix < splitTarget) splitMix = splitTarget; }
+        float outPk = 0.f, xPk = 0.f, xSq = 0.f, ySq = 0.f;
+        if (splitMix <= 0.0f) {
+            for (int c = 0; c < nch; ++c) {
+                const float x = io[c][i];
+                const float y = x * gL;
+                io[c][i] = y;
+                xSq += x * x; ySq += y * y;
+                const float ax = std::fabs(x); if (ax > xPk) xPk = ax;
+                const float ay = std::fabs(y); if (ay > outPk) outPk = ay;
+            }
+        } else {
+            for (int c = 0; c < nch; ++c) {
+                const float x = io[c][i];
+                float lo, hi;
+                xover[c].process(x, lo, hi);
+                const float split = lo * gL + hi * gH;
+                const float y = (splitMix >= 1.0f) ? split : x * gL + splitMix * (split - x * gL);
+                io[c][i] = y;
+                xSq += x * x; ySq += y * y;
+                const float ax = std::fabs(x); if (ax > xPk) xPk = ax;
+                const float ay = std::fabs(y); if (ay > outPk) outPk = ay;
+            }
+            if (splitMix <= 0.0f) for (int c = 0; c < nch; ++c) xover[c].reset(); // restart clean next time
+        }
+
+        // 5b. Auto gain (headroom): loudness match capped by peak, slow glide, -3..+6 dB.
+        agMsIn += agMsCoef * (xSq - agMsIn);
+        agMsOut += agMsCoef * (ySq - agMsOut);
+        // peak hold (3 s) then release, so a peak every beat/bar is never forgotten in between
+        if (xPk >= agPkIn) { agPkIn = xPk; agHoldIn = agHoldSamples; } else if (agHoldIn > 0) --agHoldIn; else agPkIn *= agPkDecay;
+        if (outPk >= agPkOut) { agPkOut = outPk; agHoldOut = agHoldSamples; } else if (agHoldOut > 0) --agHoldOut; else agPkOut *= agPkDecay;
+        if ((sampleCounter++ & 31u) == 0u) {
+            if (!autoGainOn) agTarget = 1.0f;
+            else if (agWarm >= agHoldSamples && agMsIn > 1.0e-10f && agMsOut > 1.0e-10f && agPkOut > 1.0e-6f) {
+                float t = std::sqrt(agMsIn / agMsOut);
+                const float pk = agPkIn / agPkOut;
+                if (pk < t) t = pk;
+                if (t > 1.0f) { const float safe = 0.98f * pk; t = safe < 1.0f ? 1.0f : (safe < t ? safe : t); } // boost keeps 0.18 dB margin
+                agTarget = t < 0.70794578f ? 0.70794578f : (t > 1.99526231f ? 1.99526231f : t);
+            }
+        }
+        if (agWarm < agHoldSamples && xPk > 1.0e-6f) ++agWarm; // stats need one full hold window of signal
+        agGain += (agTarget < agGain ? agFall : agSmooth) * (agTarget - agGain); // fast down, slow up
+        if (std::fabs(agGain - agTarget) < 1.0e-7f) agGain = agTarget;
+        if (agGain != 1.0f) {
+            for (int c = 0; c < nch; ++c) io[c][i] *= agGain;
+            outPk *= agGain;
+        }
+
+        // 6. Downsampled visual frames (lock-free, drop if GUI is slow)
+        visOut = outPk > visOut ? outPk : visOut;
+        if (++visCount >= 64) {
+            visuals.push({inPeak, scPeak, visOut, gL});
+            visCount = 0; visOut = 0.f;
+        }
+    }
+    beatPos += n * beatInc;
+    recoverIfNonFinite();
+}
+
+} // namespace manna

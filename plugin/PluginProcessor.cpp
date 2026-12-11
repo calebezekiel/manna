@@ -1,0 +1,248 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace juce;
+
+static AudioParameterFloatAttributes pct() {
+    return AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) { return String(juce::roundToInt(v * 100.0f)) + " %"; })
+                                          .withValueFromStringFunction([](const String& s) { return s.getFloatValue() / 100.0f; });
+}
+
+AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
+    AudioProcessorValueTreeState::ParameterLayout l;
+    const auto& d = manna::factoryPreset(1); // defaults = Classic Big Room Pump
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"mode", 1}, "Mode", mannaui::modeNames(), mannaui::indexFromMode(d.mode)));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"division", 1}, "Division", mannaui::divisionNames(), (int)d.division));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"depth", 1}, "Depth", NormalisableRange<float>(0.f, 1.f), d.depth, pct()));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"low", 1}, "Low Depth", NormalisableRange<float>(0.f, 1.f), d.lowDepth, pct()));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"high", 1}, "High Depth", NormalisableRange<float>(0.f, 1.f), d.highDepth, pct()));
+    NormalisableRange<float> xr(40.f, 400.f); xr.setSkewForCentre(140.f);
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"crossover", 1}, "Crossover", xr, d.crossoverHz,
+          AudioParameterFloatAttributes().withLabel("Hz").withStringFromValueFunction([](float v, int) { return String(juce::roundToInt(v)) + " Hz"; })));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"sololow", 1}, "Solo Low", false));
+    NormalisableRange<float> lr(0.f, 1000.f); lr.setSkewForCentre(200.f);
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"length", 1}, "Length", lr, d.lengthMs,
+          AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) { return v < 1.f ? String("AUTO") : String(juce::roundToInt(v)) + " ms"; })));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"preduck", 1}, "Auto Pre-Duck", true));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"offset", 1}, "Offset", NormalisableRange<float>(-20.f, 20.f, 0.1f), 0.f,
+          AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) { return String(v, 1) + " ms"; })));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"threshold", 1}, "SC Threshold", NormalisableRange<float>(-60.f, 0.f, 0.5f), -40.f,
+          AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) { return String(v, 1) + " dB"; })));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"kickfocus", 1}, "Kick Focus", d.kickFocus));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{"gatesteps", 1}, "Gate Steps", 1, 16, 16));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"gatediv", 1}, "Gate Division", mannaui::divisionNames(), (int)manna::Division::Sixteenth));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gateatk", 1}, "Gate Attack", NormalisableRange<float>(0.f, 50.f, 0.1f, 0.5f), 1.f));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gaterel", 1}, "Gate Release", NormalisableRange<float>(0.f, 300.f, 0.1f, 0.5f), 10.f));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"autogain", 1}, "Auto Gain", true));
+    return l;
+}
+
+MannaProcessor::MannaProcessor()
+    : AudioProcessor(BusesProperties()
+                         .withInput("Input", AudioChannelSet::stereo(), true)
+                         .withOutput("Output", AudioChannelSet::stereo(), true)
+                         .withInput("Sidechain", AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "MANNA", createLayout()) {
+    pMode = apvts.getRawParameterValue("mode"); pDivision = apvts.getRawParameterValue("division");
+    pDepth = apvts.getRawParameterValue("depth"); pLow = apvts.getRawParameterValue("low"); pHigh = apvts.getRawParameterValue("high");
+    pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
+    pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
+    pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain");
+    const auto& d = manna::factoryPreset(1);
+    curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
+    curveTension = d.curve.tension;
+    gatePattern = (int)d.gatePattern;
+    pushCurveToEngine();
+    syncGatePatternToEngine();
+}
+
+bool MannaProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    const auto in = layouts.getMainInputChannelSet(), out = layouts.getMainOutputChannelSet();
+    if (in != out) return false;
+    if (out != AudioChannelSet::mono() && out != AudioChannelSet::stereo()) return false;
+    if (layouts.inputBuses.size() > 1) {
+        const auto sc = layouts.getChannelSet(true, 1);
+        if (!sc.isDisabled() && sc != AudioChannelSet::mono() && sc != AudioChannelSet::stereo()) return false;
+    }
+    return true;
+}
+
+void MannaProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    eng.prepare(sampleRate, samplesPerBlock, getMainBusNumOutputChannels());
+    setLatencySamples(0);
+}
+
+void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
+    ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    auto mainIn = getBusBuffer(buffer, true, 0);
+    const int nch = mainIn.getNumChannels();
+    for (int c = getTotalNumInputChannels(); c < getTotalNumOutputChannels(); ++c) buffer.clear(c, 0, n);
+
+    // Parameters -> engine (relaxed atomics, lock-free)
+    auto& p = eng.params();
+    p.mode.store((int)mannaui::modeFromIndex((int)pMode->load()), std::memory_order_relaxed);
+    p.division.store((int)pDivision->load(), std::memory_order_relaxed);
+    p.depth.store(pDepth->load(), std::memory_order_relaxed);
+    p.lowDepth.store(pLow->load(), std::memory_order_relaxed);
+    p.highDepth.store(pHigh->load(), std::memory_order_relaxed);
+    p.crossoverHz.store(pXover->load(), std::memory_order_relaxed);
+    p.soloLow.store(pSolo->load() > 0.5f, std::memory_order_relaxed);
+    p.lengthMs.store(pLength->load() < 1.0f ? 0.0f : pLength->load(), std::memory_order_relaxed);
+    p.autoPreDuck.store(pPreDuck->load() > 0.5f, std::memory_order_relaxed);
+    p.userOffsetMs.store(pOffset->load(), std::memory_order_relaxed);
+    p.scThresholdDb.store(pThresh->load(), std::memory_order_relaxed);
+    p.kickFocus.store(pKickFocus->load() > 0.5f, std::memory_order_relaxed);
+    p.gateSteps.store((int)pGateSteps->load(), std::memory_order_relaxed);
+    p.gateDivision.store((int)pGateDiv->load(), std::memory_order_relaxed);
+    p.gateAttackMs.store(pGateAtk->load(), std::memory_order_relaxed);
+    p.gateReleaseMs.store(pGateRel->load(), std::memory_order_relaxed);
+    p.autoGain.store(pAutoGain->load() > 0.5f, std::memory_order_relaxed);
+
+    // Host transport
+    manna::TransportInfo tr;
+    if (auto* ph = getPlayHead()) {
+        if (auto pos = ph->getPosition()) {
+            if (auto bpm = pos->getBpm()) { tr.hasTempo = true; tr.bpm = *bpm; }
+            if (auto ppq = pos->getPpqPosition()) { tr.playing = pos->getIsPlaying(); tr.ppqAtBlockStart = *ppq; }
+        }
+    }
+
+    // MIDI note-ons -> trigger offsets (fixed array, no allocation)
+    int numTrig = 0;
+    for (const auto meta : midi) {
+        if (numTrig >= (int)midiOffsets.size()) break;
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn()) midiOffsets[(size_t)numTrig++] = juce::jlimit(0, n - 1, meta.samplePosition);
+    }
+
+    // Sidechain bus (may be disabled or absent)
+    const float* scPtrs[2] = {nullptr, nullptr};
+    int nsc = 0;
+    if (getBusCount(true) > 1 && getBus(true, 1)->isEnabled()) {
+        auto sc = getBusBuffer(buffer, true, 1);
+        nsc = juce::jmin(2, sc.getNumChannels());
+        for (int c = 0; c < nsc; ++c) scPtrs[c] = sc.getReadPointer(c);
+    }
+    scConnected.store(nsc > 0, std::memory_order_relaxed);
+
+    float* io[2] = {nullptr, nullptr};
+    const int useCh = juce::jmin(2, nch);
+    for (int c = 0; c < useCh; ++c) io[c] = mainIn.getWritePointer(c);
+    eng.process(io, useCh, nsc > 0 ? scPtrs : nullptr, nsc, n, tr, midiOffsets.data(), numTrig);
+}
+
+// ---------------- curve / gate / presets (message thread) ----------------
+void MannaProcessor::pushCurveToEngine() {
+    manna::CurveSpec spec;
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        spec.count = (int)std::min(curve.size(), (size_t)manna::kMaxCurvePoints);
+        for (int i = 0; i < spec.count; ++i) spec.points[(size_t)i] = curve[(size_t)i];
+        spec.tension = curveTension;
+        eng.setCurve(spec); // single writer guarded by curveLock
+    }
+}
+
+std::vector<manna::CurvePoint> MannaProcessor::getCurvePoints() const {
+    const SpinLock::ScopedLockType sl(curveLock);
+    return curve;
+}
+
+void MannaProcessor::setCurvePoints(const std::vector<manna::CurvePoint>& pts) {
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        curve = pts;
+        if (curve.size() > (size_t)manna::kMaxCurvePoints) curve.resize((size_t)manna::kMaxCurvePoints);
+    }
+    pushCurveToEngine();
+}
+
+void MannaProcessor::setGatePattern(uint32_t pattern) {
+    gatePattern = (int)(pattern & 0xFFFFu);
+    syncGatePatternToEngine();
+}
+
+void MannaProcessor::setCurrentProgram(int index) {
+    index = juce::jlimit(0, manna::kNumPresets - 1, index);
+    currentPreset = index;
+    const auto& pr = manna::factoryPreset(index);
+    auto set = [this](const char* id, float plain) {
+        if (auto* prm = apvts.getParameter(id)) prm->setValueNotifyingHost(prm->convertTo0to1(plain));
+    };
+    set("mode", (float)mannaui::indexFromMode(pr.mode));
+    set("division", (float)pr.division);
+    set("depth", pr.depth); set("low", pr.lowDepth); set("high", pr.highDepth);
+    set("crossover", pr.crossoverHz); set("length", pr.lengthMs);
+    set("kickfocus", pr.kickFocus ? 1.f : 0.f);
+    set("gatesteps", (float)pr.gateSteps); set("gatediv", (float)pr.gateDivision);
+    set("gateatk", pr.gateAttackMs); set("gaterel", pr.gateReleaseMs);
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        curve.assign(pr.curve.points.begin(), pr.curve.points.begin() + pr.curve.count);
+        curveTension = pr.curve.tension;
+    }
+    pushCurveToEngine();
+    setGatePattern(pr.gatePattern);
+}
+
+const String MannaProcessor::getProgramName(int index) {
+    return manna::factoryPreset(juce::jlimit(0, manna::kNumPresets - 1, index)).name;
+}
+
+bool MannaProcessor::pollAutoFitAndApply(manna::AutoFitResult& r) {
+    if (!eng.pollAutoFit(r)) return false;
+    if (auto* prm = apvts.getParameter("length")) prm->setValueNotifyingHost(prm->convertTo0to1(juce::jlimit(1.f, 1000.f, r.decayMs)));
+    if (r.fundamentalHz > 0.f)
+        if (auto* prm = apvts.getParameter("crossover")) prm->setValueNotifyingHost(prm->convertTo0to1(r.suggestedCrossoverHz));
+    return true;
+}
+
+// ---------------- state ----------------
+void MannaProcessor::getStateInformation(MemoryBlock& dest) {
+    auto state = apvts.copyState();
+    String pts;
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        for (auto& c : curve) pts << String(c.x, 6) << "," << String(c.y, 6) << ";";
+        state.setProperty("curveTension", curveTension, nullptr);
+    }
+    state.setProperty("curve", pts, nullptr);
+    state.setProperty("gatePattern", gatePattern.load(), nullptr);
+    state.setProperty("preset", currentPreset.load(), nullptr);
+    state.setProperty("uiScale", uiScale, nullptr);
+    state.setProperty("uiExpanded", uiExpanded, nullptr);
+    state.setProperty("stateVersion", 1, nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
+}
+
+void MannaProcessor::setStateInformation(const void* data, int size) {
+    auto xml = getXmlFromBinary(data, size);
+    if (xml == nullptr || !xml->hasTagName(apvts.state.getType())) return;
+    auto state = ValueTree::fromXml(*xml);
+    std::vector<manna::CurvePoint> pts;
+    for (auto& tok : StringArray::fromTokens(state.getProperty("curve").toString(), ";", "")) {
+        if (tok.isEmpty()) continue;
+        auto xy = StringArray::fromTokens(tok, ",", "");
+        if (xy.size() == 2) pts.push_back({xy[0].getFloatValue(), xy[1].getFloatValue()});
+    }
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        if (pts.size() >= 2) curve = pts;
+        curveTension = (float)state.getProperty("curveTension", curveTension);
+    }
+    gatePattern = (int)state.getProperty("gatePattern", gatePattern.load());
+    currentPreset = (int)state.getProperty("preset", currentPreset.load());
+    uiScale = juce::jlimit(0.6, 3.0, (double)state.getProperty("uiScale", uiScale));
+    uiExpanded = (bool)state.getProperty("uiExpanded", uiExpanded);
+    for (auto prop : {"curve", "curveTension", "gatePattern", "preset", "uiScale", "uiExpanded", "stateVersion"})
+        state.removeProperty(prop, nullptr);
+    apvts.replaceState(state);
+    pushCurveToEngine();
+    syncGatePatternToEngine();
+}
+
+AudioProcessorEditor* MannaProcessor::createEditor() { return new MannaEditor(*this); }
+
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MannaProcessor(); }

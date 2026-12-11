@@ -1,0 +1,96 @@
+// MANNA plugin layer (JUCE 8). Thin by design: all DSP lives in ../src (framework-free
+// MannaEngine), so this file can later move onto the shared 316 core with no DSP changes.
+//
+// WHERE THINGS LIVE
+//   Parameters (APVTS)          -> createLayout(), pushed to EngineParams atomics each block
+//   Curve points, gate pattern,
+//   preset index, UI size/view  -> ValueTree properties in the saved state
+//   Sidechain bus / MIDI / host  -> processBlock() -> MannaEngine::process()
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "MannaEngine.h"
+#include "Presets.h"
+
+class MannaProcessor : public juce::AudioProcessor {
+public:
+    MannaProcessor();
+    ~MannaProcessor() override = default;
+
+    // AudioProcessor
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported(const BusesLayout&) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "MANNA"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+    int getNumPrograms() override { return manna::kNumPresets; }
+    int getCurrentProgram() override { return currentPreset.load(); }
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
+    void changeProgramName(int, const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock&) override;
+    void setStateInformation(const void*, int) override;
+
+    // Message-thread API for the editor
+    juce::AudioProcessorValueTreeState apvts;
+    manna::MannaEngine& engine() noexcept { return eng; }
+    std::vector<manna::CurvePoint> getCurvePoints() const;
+    void setCurvePoints(const std::vector<manna::CurvePoint>& pts);
+    float getCurveTension() const { return curveTension; }
+    uint32_t getGatePattern() const { return static_cast<uint32_t>(gatePattern.load()); }
+    void setGatePattern(uint32_t pattern);
+    void startAutoFit() { eng.requestAutoFit(4); }
+    bool autoFitBusy() const { return eng.autoFitBusy(); }
+    bool pollAutoFitAndApply(manna::AutoFitResult& r);   // writes Length + Crossover params
+    bool sidechainConnected() const noexcept { return scConnected.load(); }
+
+    // UI size / view, persisted in the state
+    double uiScale = 1.0;
+    bool uiExpanded = false;
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+private:
+    void pushCurveToEngine();
+    void syncGatePatternToEngine() { eng.params().gatePattern.store(static_cast<uint32_t>(gatePattern.load())); }
+
+    manna::MannaEngine eng;
+    juce::SpinLock curveLock; // message/host threads only; never taken on the audio thread
+    std::vector<manna::CurvePoint> curve;
+    float curveTension = 0.0f;
+    std::atomic<int> gatePattern{0xAAAA};
+    std::atomic<int> currentPreset{1};
+    std::atomic<bool> scConnected{false};
+    std::array<int, 512> midiOffsets{};
+
+    // cached raw parameter pointers (lock-free reads on the audio thread)
+    std::atomic<float>* pMode = nullptr; std::atomic<float>* pDivision = nullptr;
+    std::atomic<float>* pDepth = nullptr; std::atomic<float>* pLow = nullptr; std::atomic<float>* pHigh = nullptr;
+    std::atomic<float>* pXover = nullptr; std::atomic<float>* pSolo = nullptr; std::atomic<float>* pLength = nullptr;
+    std::atomic<float>* pPreDuck = nullptr; std::atomic<float>* pOffset = nullptr; std::atomic<float>* pThresh = nullptr;
+    std::atomic<float>* pKickFocus = nullptr; std::atomic<float>* pGateSteps = nullptr; std::atomic<float>* pGateDiv = nullptr;
+    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MannaProcessor)
+};
+
+// Mode choice order in the UI/parameter (differs from engine enum order on purpose: AUTO first).
+namespace mannaui {
+inline const juce::StringArray& modeNames() { static juce::StringArray a{"AUTO SYNC", "SIDECHAIN", "MIDI", "SYNC", "GATE"}; return a; }
+inline manna::Mode modeFromIndex(int i) {
+    static const manna::Mode m[] = {manna::Mode::Auto, manna::Mode::Sidechain, manna::Mode::Midi, manna::Mode::Sync, manna::Mode::Gate};
+    return m[juce::jlimit(0, 4, i)];
+}
+inline int indexFromMode(manna::Mode m) {
+    switch (m) { case manna::Mode::Auto: return 0; case manna::Mode::Sidechain: return 1; case manna::Mode::Midi: return 2;
+                 case manna::Mode::Sync: return 3; case manna::Mode::Gate: return 4; }
+    return 0;
+}
+inline const juce::StringArray& divisionNames() { static juce::StringArray a{"1/4", "1/8", "1/16", "1/8D", "1/2", "1 BAR", "1/32"}; return a; }
+}

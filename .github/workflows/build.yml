@@ -1,0 +1,141 @@
+name: Build and verify MANNA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  # Engine tests + plugin check on Linux (fast gate)
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxext-dev libgl1-mesa-dev xvfb ninja-build
+      - name: Engine tests (Release, -Werror)
+        run: cmake -S . -B build -G Ninja && cmake --build build && ./build/manna_tests
+      - name: Engine tests under ASan + UBSan
+        run: cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMANNA_SANITIZE=address,undefined && cmake --build build-asan && ./build-asan/manna_tests
+      - name: Engine tests under ThreadSanitizer
+        run: cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMANNA_SANITIZE=thread && cmake --build build-tsan && ./build-tsan/manna_tests
+      - name: Plugin + check tool
+        run: cmake -S . -B build-plugin -G Ninja -DMANNA_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build-plugin
+      - name: Plugin check (presets, state, resize, screenshots, CPU)
+        run: xvfb-run -a ./build-plugin/MannaCheck_artefacts/Release/MannaCheck check-output
+      - name: pluginval VST3 (strictness 10)
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip && unzip -q pv.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --timeout-ms 1800000 --output-dir logs-linux \
+            build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MANNA-Linux-Proof
+          path: |
+            check-output
+            logs-linux
+
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Engine tests
+        run: cmake -S . -B build && cmake --build build -j 4 && ./build/manna_tests
+      - name: Configure plugin (universal: Apple Silicon + Intel)
+        run: >
+          cmake -S . -B build-plugin -DMANNA_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build
+        run: cmake --build build-plugin --config Release -j 4
+      - name: Plugin check
+        run: ./build-plugin/MannaCheck_artefacts/Release/MannaCheck check-output
+      - name: Make installer
+        run: |
+          VST3=build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3
+          AU=build-plugin/Manna_artefacts/Release/AU/MANNA.component
+          test -d "$VST3" && test -d "$AU"
+          lipo -info "$VST3/Contents/MacOS/MANNA"
+          mkdir -p root/vst3 root/au
+          cp -R "$VST3" root/vst3/ && cp -R "$AU" root/au/
+          pkgbuild --root root/vst3 --identifier com.threesixteen.manna.vst3 --install-location "/Library/Audio/Plug-Ins/VST3" vst3.pkg
+          pkgbuild --root root/au --identifier com.threesixteen.manna.au --install-location "/Library/Audio/Plug-Ins/Components" au.pkg
+          productbuild --package vst3.pkg --package au.pkg MANNA-Mac-Installer.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MANNA-Mac-Installer
+          path: MANNA-Mac-Installer.pkg
+      - name: Install + auval
+        run: |
+          sudo installer -pkg MANNA-Mac-Installer.pkg -target /
+          sudo killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i "Ts16" || true
+          auval -v aumf Mna1 Ts16 2>&1 | tee auval.txt | tail -40
+          grep -q "AU VALIDATION SUCCEEDED" auval.txt
+      - name: pluginval VST3 + AU (strictness 10)
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip && unzip -q pv.zip
+          pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --timeout-ms 1800000 \
+            --output-dir logs-vst3 /Library/Audio/Plug-Ins/VST3/MANNA.vst3
+          pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --timeout-ms 1800000 \
+            --output-dir logs-au /Library/Audio/Plug-Ins/Components/MANNA.component
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MANNA-Mac-Proof
+          path: |
+            auval.txt
+            logs-*
+            check-output
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Engine tests
+        shell: bash
+        run: cmake -S . -B build && cmake --build build --config Release -j 4 && ./build/Release/manna_tests.exe
+      - name: Build plugin
+        run: |
+          cmake -S . -B build-plugin -DMANNA_PLUGIN=ON
+          cmake --build build-plugin --config Release -j 4
+      - name: Plugin check
+        shell: bash
+        run: ./build-plugin/MannaCheck_artefacts/Release/MannaCheck.exe check-output
+      - name: Package
+        shell: bash
+        run: |
+          VST3=build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3
+          test -d "$VST3"
+          mkdir -p pkg && cp -R "$VST3" pkg/
+          cat > pkg/Install.bat <<'BAT'
+          @echo off
+          rem Right-click this file and choose "Run as administrator".
+          set DEST=%CommonProgramFiles%\VST3
+          if not exist "%DEST%" mkdir "%DEST%"
+          xcopy /E /I /Y "%~dp0MANNA.vst3" "%DEST%\MANNA.vst3"
+          echo.
+          echo Installed to %DEST%. Rescan plug-ins in your DAW.
+          pause
+          BAT
+          cd pkg && 7z a ../MANNA-Windows.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MANNA-Windows
+          path: MANNA-Windows.zip
+      - name: pluginval VST3 (strictness 10)
+        shell: bash
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+          7z x -y pv.zip -opv > /dev/null
+          ./pv/pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 1800000 --output-dir logs-vst3 pkg/MANNA.vst3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MANNA-Windows-Proof
+          path: |
+            logs-vst3
+            check-output
