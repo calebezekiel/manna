@@ -266,6 +266,10 @@ void MannaEditor::Content::paint(Graphics& g) {
 MannaEditor::MannaEditor(MannaProcessor& p)
     : AudioProcessorEditor(p), proc(p),
       modeList(*p.apvts.getParameter("mode")), curve(p), gate(p) {
+    // Read the saved size/view FIRST: setResizable()/setConstrainer() can call resized(),
+    // which would overwrite proc.uiScale before we use it.
+    const double savedScale = juce::jlimit(0.7, 2.5, proc.uiScale);
+    const bool savedExpanded = proc.uiExpanded;
     setLookAndFeel(&lnf);
     addAndMakeVisible(content);
     for (Component* c : std::initializer_list<Component*>{&logo, &modeList, &curve, &gate, &depth, &low, &high, &xover, &length, &offset, &thresh,
@@ -318,12 +322,11 @@ MannaEditor::MannaEditor(MannaProcessor& p)
     viewToggle.onClick = [this] { setExpanded(!expanded); };
     for (auto* l : {&scStatus, &fitStatus}) { l->setFont(labelFont(10.0f, 0.15f)); l->setColour(Label::textColourId, colours::textDim); }
 
-    expanded = proc.uiExpanded;
+    expanded = savedExpanded;
     content.expanded = expanded;
     setResizable(true, true);
     applyConstrainer();
-    const double s = proc.uiScale;
-    setSize(roundToInt(kBaseW * s), roundToInt((expanded ? kExpandedH : kCompactH) * s));
+    setSize(roundToInt(kBaseW * savedScale), roundToInt((expanded ? kExpandedH : kCompactH) * savedScale));
     startTimerHz(30);
 }
 

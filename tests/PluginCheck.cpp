@@ -180,6 +180,13 @@ int main(int argc, char** argv) {
         auto q = makeProc(48000, 512); q->setStateInformation(m.getData(), (int)m.getSize());
         std::unique_ptr<AudioProcessorEditor> ed2(q->createEditor());
         check(ed2->getWidth() == 880 && ed2->getHeight() == 640, "Reopened editor restores expanded view and size", String(ed2->getWidth()) + " x " + String(ed2->getHeight()));
+        ed2.reset();
+        q->uiScale = 1.37; q->uiExpanded = false;
+        MemoryBlock m3; q->getStateInformation(m3);
+        auto r = makeProc(48000, 512); r->setStateInformation(m3.getData(), (int)m3.getSize());
+        std::unique_ptr<AudioProcessorEditor> ed3(r->createEditor());
+        check(ed3->getWidth() == roundToInt(880 * 1.37) && ed3->getHeight() == roundToInt(250 * 1.37),
+              "Reopened editor restores a non-default size (137% compact)", String(ed3->getWidth()) + " x " + String(ed3->getHeight()));
     }
 
     // 5. CPU of the full plugin (stereo + sidechain, 48 kHz, 256 blocks, 60 s)
