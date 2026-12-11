@@ -239,6 +239,14 @@ void MannaProcessor::setStateInformation(const void* data, int size) {
     for (auto prop : {"curve", "curveTension", "gatePattern", "preset", "uiScale", "uiExpanded", "stateVersion"})
         state.removeProperty(prop, nullptr);
     apvts.replaceState(state);
+    // Re-apply every parameter explicitly: APVTS skips a parameter whose snapped value already
+    // matches (e.g. a bool sitting at a raw 0.65), which leaves the old raw value in place.
+    for (auto* prm : getParameters())
+        if (auto* r = dynamic_cast<RangedAudioParameter*>(prm)) {
+            auto child = state.getChildWithProperty("id", r->paramID);
+            if (child.isValid() && child.hasProperty("value"))
+                r->setValueNotifyingHost(r->convertTo0to1((float)child.getProperty("value")));
+        }
     pushCurveToEngine();
     syncGatePatternToEngine();
 }
