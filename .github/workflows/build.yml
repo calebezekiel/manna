@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Engine tests
         run: cmake -S . -B build && cmake --build build -j 4 && ./build/manna_tests
-      - name: Configure plugin (universal: Apple Silicon + Intel)
+      - name: "Configure plugin (universal: Apple Silicon + Intel)"
         run: >
           cmake -S . -B build-plugin -DMANNA_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
