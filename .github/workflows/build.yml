@@ -75,17 +75,11 @@ jobs:
         run: cmake --build build-plugin --config Release -j 4
       - name: Plugin check
         run: ./build-plugin/MannaCheck_artefacts/Release/MannaCheck check-output
-      - name: Make installer
+      - name: Make installer (removes old MANNA copies before installing)
         run: |
-          VST3=build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3
-          AU=build-plugin/Manna_artefacts/Release/AU/MANNA.component
-          test -d "$VST3" && test -d "$AU"
-          lipo -info "$VST3/Contents/MacOS/MANNA"
-          mkdir -p root/vst3 root/au
-          cp -R "$VST3" root/vst3/ && cp -R "$AU" root/au/
-          pkgbuild --root root/vst3 --identifier com.threesixteen.manna.vst3 --install-location "/Library/Audio/Plug-Ins/VST3" vst3.pkg
-          pkgbuild --root root/au --identifier com.threesixteen.manna.au --install-location "/Library/Audio/Plug-Ins/Components" au.pkg
-          productbuild --package vst3.pkg --package au.pkg MANNA-Mac-Installer.pkg
+          lipo -info build-plugin/Manna_artefacts/Release/VST3/MANNA.vst3/Contents/MacOS/MANNA
+          tools/make-mac-installer.sh build-plugin .
+          cp "00 INSTALL MANNA (latest).pkg" MANNA-Mac-Installer.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: MANNA-Mac-Installer-${{ matrix.runner }}
@@ -151,12 +145,14 @@ jobs:
           rem Right-click this file and choose "Run as administrator".
           set DEST=%CommonProgramFiles%\VST3
           if not exist "%DEST%" mkdir "%DEST%"
+          rem Remove any older MANNA first so the new version fully replaces it.
+          if exist "%DEST%\MANNA.vst3" rmdir /S /Q "%DEST%\MANNA.vst3"
           xcopy /E /I /Y "%~dp0MANNA.vst3" "%DEST%\MANNA.vst3"
           echo.
           echo Installed to %DEST%. Rescan plug-ins in your DAW.
           pause
           BAT
-          cd pkg && 7z a ../MANNA-Windows.zip .
+          cd pkg && 7z a "../00 INSTALL MANNA (latest) - Windows.zip" . && cp "../00 INSTALL MANNA (latest) - Windows.zip" ../MANNA-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: MANNA-Windows

@@ -1,0 +1,15 @@
+#!/bin/bash
+# MANNA installer: remove every older MANNA copy first, so the new version always
+# replaces the old one and a DAW never sees two MANNAs.
+for d in "/Library/Audio/Plug-Ins/VST3/MANNA.vst3" "/Library/Audio/Plug-Ins/Components/MANNA.component"; do
+  rm -rf "$d"
+done
+# Per-user copies (e.g. test installs) for the logged-in user
+USER_NAME=$(stat -f%Su /dev/console 2>/dev/null)
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+  USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  if [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ]; then
+    rm -rf "$USER_HOME/Library/Audio/Plug-Ins/VST3/MANNA.vst3" "$USER_HOME/Library/Audio/Plug-Ins/Components/MANNA.component"
+  fi
+fi
+exit 0

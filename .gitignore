@@ -1,3 +1,5 @@
 build*/
 *.log
 check-output*/
+00 INSTALL*
+releases/

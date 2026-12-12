@@ -2,7 +2,7 @@
 # The JUCE 8 plugin target (VST3/AU/Standalone) is added in the plugin phase
 # on top of the shared 316 core; this library has no JUCE dependency.
 cmake_minimum_required(VERSION 3.20)
-project(Manna VERSION 0.9.0 LANGUAGES C CXX)
+project(Manna VERSION 0.9.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
