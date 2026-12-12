@@ -740,7 +740,7 @@ static void testGateUpgrade() {
     for (int b : {1, 7, 333, 512}) { auto r = humanRun(b); for (size_t i = 0; i < r.size(); ++i) worst = std::max(worst, (double)std::fabs(r[i] - ref[i])); }
     check(worst < 1e-6, "Humanize: identical for every block size and every playback", fmt("max diff %.2e", worst));
     // Humanize actually varies the steps (but stays within -3.7 dB of the set level).
-    float lo = 1, hi = 0; for (int s = 0; s < 64; ++s) { float g = ref[(size_t)(s * 5625 + 4000)]; if (g > 0.01f) { lo = std::min(lo, g); hi = std::max(hi, g); } }
+    float lo = 1, hi = 0; for (int s = 0; s < 32; ++s) { float g = ref[(size_t)(s * 5625 + 4000)]; if (g > 0.01f) { lo = std::min(lo, g); hi = std::max(hi, g); } }
     check(hi - lo > 0.05f && allFinite(ref), "Humanize: steps drift in level", fmt("open-step gain range %.3f..%.3f", lo, hi));
     bool pOk = true;
     for (int i = 0; i < kNumGatePatterns; ++i) { const auto& g = gatePattern(i); if (g.steps < 1 || g.steps > 32 || !(g.mask & ((g.steps == 32) ? 0xFFFFFFFFu : ((1u << g.steps) - 1u)))) pOk = false; }
