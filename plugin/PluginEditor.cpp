@@ -34,6 +34,7 @@ Rectangle<int> knobBounds(const mannaart::Knob& k) {
     const float R = k.arcR + jmax(4.0f, (k.arcR - k.rimR) * 0.9f);
     return snap(Rectangle<float>(k.cx - R, k.cy - R, 2 * R, 2 * R));
 }
+const char* const kPresetCategories[] = {"Pump", "Bass & Sub", "Mix & Vocal", "Triplet & Swing", "Gates", "Builds & Cuts", "Creative"};
 const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate", "Covenant Listen", "Covenant Send", "Covenant Live"}; return a; }
 float levelNorm(float peak) { // -48..0 dBFS -> 0..1
     const float db = 20.0f * std::log10(jmax(1.0e-5f, peak));
@@ -123,8 +124,10 @@ void PillButton::paintButton(Graphics& g, bool over, bool down) {
     g.setColour(colours::ink.withAlpha(down ? 0.98f : (over ? 0.92f : 0.78f))); g.fillRoundedRectangle(r, r.getHeight() * 0.5f);
     g.setColour(colours::goldDeep.brighter(over ? 0.6f : 0.25f)); g.drawRoundedRectangle(r, r.getHeight() * 0.5f, 1.0f);
     g.setColour(over ? colours::goldHi : colours::textDim); g.setFont(sans(r.getHeight() * 0.52f, 0.06f));
-    auto t = r.withTrimmedLeft(r.getHeight() * 0.45f).withTrimmedRight(r.getHeight() * 0.9f);
+    auto t = chevron ? r.withTrimmedLeft(r.getHeight() * 0.45f).withTrimmedRight(r.getHeight() * 0.9f) : r;
+    if (!isEnabled()) g.setColour(colours::textDim.withAlpha(0.45f));
     g.drawText(getButtonText(), t, Justification::centred, false);
+    if (!chevron) return;
     const float cx = r.getRight() - r.getHeight() * 0.62f, cy = r.getCentreY(), s = r.getHeight() * 0.14f;
     Path tri; tri.addTriangle(cx - s, cy - s * 0.6f, cx + s, cy - s * 0.6f, cx, cy + s * 0.8f);
     g.fillPath(tri);
@@ -482,6 +485,11 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     cutsBtn.setTooltip("SMART CUTS: drop out the end of every 4/8/16 bars, or learn your drums' groove and cut with it.");
     cutsBtn.onClick = [this] { showCutsMenu(); };
     content.addAndMakeVisible(cutsBtn); cutsBtn.setBounds(106, 252, 96, 20);
+    for (auto* b : {&undoBtn, &redoBtn}) { b->chevron = false; content.addAndMakeVisible(*b); }
+    undoBtn.setButtonText("UNDO"); undoBtn.setTooltip("Undo (Cmd/Ctrl+Z)"); undoBtn.onClick = [this] { undo(); };
+    redoBtn.setButtonText("REDO"); redoBtn.setTooltip("Redo (Shift+Cmd/Ctrl+Z)"); redoBtn.onClick = [this] { redo(); };
+    undoBtn.setBounds(392, 18, 46, 22); redoBtn.setBounds(442, 18, 46, 22);
+    setWantsKeyboardFocus(true);
     patternsBtn.setButtonText("PATTERNS");
     patternsBtn.setTooltip("GATE PATTERNS: 30 factory patterns and a musical random.");
     patternsBtn.onClick = [this] { gate.showMenu(); };
@@ -518,9 +526,12 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     combo(gateDivBox, E::combo_gatediv, "gatediv", divisionNames(), false, "GATE DIVISION: length of each gate step");
     combo(cModeBox, C::combo_mode, "mode", modeItems(), false, "MODE");
     combo(cDivisionBox, C::combo_division, "division", divisionNames(), true, "DIVISION");
-    StringArray presetNames;
-    for (int i = 0; i < manna::kNumPresets; ++i) presetNames.add(manna::factoryPreset(i).name);
-    combo(presetBox, E::combo_preset, nullptr, presetNames, false, "Factory presets");
+    combo(presetBox, E::combo_preset, nullptr, {}, false, "Factory presets");
+    for (const char* cat : kPresetCategories) {
+        presetBox.addSectionHeading(cat);
+        for (int i = 0; i < manna::kNumPresets; ++i)
+            if (String(manna::factoryPreset(i).category) == cat) presetBox.addItem(manna::factoryPreset(i).name, i + 1);
+    }
     presetBox.onChange = [this] {
         const int idx = presetBox.getSelectedId() - 1;
         if (idx >= 0 && idx != proc.getCurrentProgram()) { proc.setCurrentProgram(idx); scope.reload(); gate.repaint(); }
@@ -585,6 +596,44 @@ void MannaEditor::syncPresetDisplay() {
     presetBox.setSelectedId(lastPreset + 1, dontSendNotification);
 }
 
+// Undo/redo: snapshot the sound state (no UI size) every 0.5 s while no mouse button is held,
+// so one drag/gesture = one step. Message thread only.
+void MannaEditor::trackUndo() {
+    undoBtn.setEnabled(!undoStack.empty()); redoBtn.setEnabled(!redoStack.empty());
+    if (++snapFrames < 15 || ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return;
+    snapFrames = 0;
+    MemoryBlock now; proc.getSoundState(now);
+    if (lastSnap.isEmpty()) { lastSnap = now; return; }
+    if (now == lastSnap) return;
+    undoStack.push_back(std::move(lastSnap));
+    if (undoStack.size() > 64) undoStack.erase(undoStack.begin());
+    redoStack.clear();
+    lastSnap = std::move(now);
+}
+void MannaEditor::undo() {
+    trackUndo(); snapFrames = 15; trackUndo();    // capture any pending change first
+    if (undoStack.empty()) return;
+    redoStack.push_back(std::move(lastSnap));
+    lastSnap = std::move(undoStack.back()); undoStack.pop_back();
+    proc.setSoundState(lastSnap); afterStateRestore();
+}
+void MannaEditor::redo() {
+    if (redoStack.empty()) return;
+    undoStack.push_back(std::move(lastSnap));
+    lastSnap = std::move(redoStack.back()); redoStack.pop_back();
+    proc.setSoundState(lastSnap); afterStateRestore();
+}
+void MannaEditor::afterStateRestore() {
+    scope.reload(); gate.repaint(); syncPresetDisplay(); refreshCutsText();
+    undoBtn.setEnabled(!undoStack.empty()); redoBtn.setEnabled(!redoStack.empty());
+}
+bool MannaEditor::keyPressed(const KeyPress& k) {
+    const bool cmd = k.getModifiers().isCommandDown();
+    if (cmd && (k.getKeyCode() == 'Z' || k.getKeyCode() == 'z')) { if (k.getModifiers().isShiftDown()) redo(); else undo(); return true; }
+    if (cmd && (k.getKeyCode() == 'Y' || k.getKeyCode() == 'y')) { redo(); return true; }
+    return false;
+}
+
 void MannaEditor::showCutsMenu() {
     PopupMenu m;
     auto choiceSub = [this](const char* id, const char* title) {
@@ -634,7 +683,12 @@ void MannaEditor::showShapeMenu() {
 void MannaEditor::showPresetMenu() {
     PopupMenu m;
     m.addSectionHeader("MANNA PRESETS");
-    for (int i = 0; i < manna::kNumPresets; ++i) m.addItem(i + 1, manna::factoryPreset(i).name, true, i == proc.getCurrentProgram());
+    for (const char* cat : kPresetCategories) {
+        PopupMenu sub; bool current = false;
+        for (int i = 0; i < manna::kNumPresets; ++i)
+            if (String(manna::factoryPreset(i).category) == cat) { sub.addItem(i + 1, manna::factoryPreset(i).name, true, i == proc.getCurrentProgram()); current |= i == proc.getCurrentProgram(); }
+        m.addSubMenu(cat, sub, true, nullptr, current);
+    }
     m.addSeparator();
     m.addItem(1001, "Save preset...");
     m.addItem(1002, "Load preset...");
@@ -687,6 +741,7 @@ void MannaEditor::loadPreset() {
 void MannaEditor::timerCallback() {
     if (proc.finishGrooveIfReady()) { grooveShownFrames = 90; gate.repaint(); }
     refreshCutsText();
+    trackUndo();
     animTime += 1.0f / 30.0f;
     // Drain the lock-free visual FIFO (single consumer = this timer)
     manna::VisualFrame f; int count = 0; float gain = 1.0f, pin = 0.0f, pout = 0.0f;

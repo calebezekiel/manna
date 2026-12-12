@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
     for (double fs : {44100.0, 48000.0, 96000.0}) {
         auto sig = makeSignals(fs, 10.0);
         float dryPk = sig.music.getMagnitude(0, sig.music.getNumSamples());
-        int ok = 0; String worst;
+        int ok = 0; String worst, bad;
         float worstDb = -100;
         for (int pr = 0; pr < manna::kNumPresets; ++pr) {
             auto p = makeProc(fs, 512);
@@ -96,10 +96,10 @@ int main(int argc, char** argv) {
             const float rmsOut = out.getRMSLevel(0, from, out.getNumSamples() - from);
             const float rmsIn = sig.music.getRMSLevel(0, from, out.getNumSamples() - from);
             if (pkDb > worstDb) { worstDb = pkDb; worst = manna::factoryPreset(pr).name; }
-            if (finite && pkDb <= 0.25f && rmsOut < rmsIn * 0.999f) ++ok;
+            if (finite && pkDb <= 0.25f && rmsOut < rmsIn * 0.999f) ++ok; else bad << manna::factoryPreset(pr).name << " (" << String(pkDb, 2) << " dB) ";
         }
-        check(ok == manna::kNumPresets, "All 12 presets @" + String((int)fs) + " Hz: finite, duck, settled peak <= dry +0.25 dB",
-              String(ok) + "/12 ok; highest peak " + String(worstDb, 2) + " dB (" + worst + ")");
+        check(ok == manna::kNumPresets, "All " + String(manna::kNumPresets) + " presets @" + String((int)fs) + " Hz: finite, duck, settled peak <= dry +0.25 dB",
+              String(ok) + "/" + String(manna::kNumPresets) + " ok; highest peak " + String(worstDb, 2) + " dB (" + worst + ")" + (bad.isEmpty() ? String() : "; failing: " + bad));
     }
 
     // 2. Block-size invariance through the real processor (1..2048)

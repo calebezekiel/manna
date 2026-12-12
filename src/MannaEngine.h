@@ -147,7 +147,7 @@ private:
     LutTripleBuffer lut;
     LR4Crossover xover[kMaxChannels];
     TriggerDetector detector;
-    OnePoleSmoother gainLow, gainHigh, cutSm;
+    OnePoleSmoother gainLow, gainHigh, cutSm, humSm;
     std::atomic<uint32_t> grooveHist[16] = {};
     std::atomic<bool> grooveArmed{false}, grooveDone{false};
     struct BarHits { float off[16]; int count = 0; bool valid = false; };

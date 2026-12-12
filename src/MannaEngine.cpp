@@ -59,7 +59,7 @@ void MannaEngine::prepare(double sampleRate, int maxBlockSize, int /*numChannels
     for (auto& gb : gBand) gb.prepare(sr, 2.0);
     detector.prepare(sr);
     gainLow.prepare(sr, 2.0);   // 2.0 ms slew (spec)
-    cutSm.prepare(sr, 2.0);
+    cutSm.prepare(sr, 2.0); humSm.prepare(sr, 2.0);
     gainHigh.prepare(sr, 2.0);
     gate.prepare(sr, 1.0, 10.0);
     mixStep = static_cast<float>(1.0 / (0.020 * sr)); // 20 ms AUTO crossfade
@@ -79,7 +79,7 @@ void MannaEngine::reset() noexcept {
     kickSpec.reset();
     for (auto& gb : gBand) gb.reset(1.0f);
     detector.reset();
-    gainLow.reset(1.0f); gainHigh.reset(1.0f); gate.reset(1.0f); cutSm.reset(1.0f);
+    gainLow.reset(1.0f); gainHigh.reset(1.0f); gate.reset(1.0f); cutSm.reset(1.0f); humSm.reset(1.0f);
     beatPos = 0.0;
     sinceTrigger = sinceAnyHit = int64_t(1) << 40;
     const Mode m = static_cast<Mode>(p.mode.load());
@@ -207,10 +207,19 @@ void MannaEngine::process(float* const* io, int numChannels,
             hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
             const float r1 = static_cast<float>(hsh & 0xFFFFu) * (1.0f / 65536.0f);
             const float r2 = static_cast<float>(hsh >> 16) * (1.0f / 65536.0f);
-            lv *= 1.0f - 0.35f * human * r1;                                   // up to -3.7 dB drift
+            (void)r1;                                                          // level drift: see humanAt()
             if (swingS <= 0.0 && static_cast<float>(u - si) < 0.2f * human * r2) return 0.0f; // late start, up to 20% of a step
         }
         return lv;
+    };
+    // Humanize level drift (up to -3.7 dB per step), applied as its own smoothed multiplier so auto
+    // gain can measure around it: drift never earns a boost, so headroom is guaranteed.
+    auto humanAt = [&](double beat) noexcept -> float {
+        if (human <= 0.0f) return 1.0f;
+        const double si = std::floor(beat / gStepBeats);
+        uint32_t hsh = static_cast<uint32_t>(static_cast<int64_t>(si)) * 2654435761u;
+        hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
+        return 1.0f - 0.35f * human * static_cast<float>(hsh & 0xFFFFu) * (1.0f / 65536.0f);
     };
 
     // Band split only when the bands are treated differently. Equal depths (incl. 0 depth)
@@ -388,6 +397,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         env = env + gateMix * (gate.current() - env);
         gainLow.reset(1.f - dLow * (1.f - env));
         cutSm.reset(cutAt(beatPos) ? 0.f : 1.f);
+        humSm.reset(1.f + gateMix * (humanAt(beatPos) - 1.f));
         gainHigh.reset(soloLow ? 0.f : 1.f - dHigh * (1.f - env));
         for (int b = 0; b < kSpecBands; ++b) gBand[b].reset(1.f - (b < 2 ? dLow : dHigh) * kickSpec.weight(b) * (1.f - env));
         if (gainOut) for (int i = 0; i < n; ++i) gainOut[i] = gainLow.current();
@@ -456,10 +466,11 @@ void MannaEngine::process(float* const* io, int numChannels,
         // 4. Gains through the 2 ms smoother
         // Smart cut-out (phrase drop): one 2 ms-smoothed multiplier; exactly 1 when off.
         const bool cutNow = cutAt(beat);
-        const float cg = cutSm.process(cutNow ? 0.f : 1.f);
+        const float hm = humSm.process(1.f + gateMix * (humanAt(beat) - 1.f));
+        const float cg = cutSm.process(cutNow ? 0.f : 1.f) * hm;
         lastCut = cutNow;
         const float gL = gainLow.process(1.f - dLow * (1.f - env)) * cg;
-        const float gH = gainHigh.process(soloLow ? 0.f : 1.f - dHigh * (1.f - env)) * (cutLows ? 1.f : cg);
+        const float gH = gainHigh.process(soloLow ? 0.f : 1.f - dHigh * (1.f - env)) * (cutLows ? hm : cg);
         if (gainOut) gainOut[i] = gL;
         if (gainHighOut) gainHighOut[i] = gH;
 
@@ -471,7 +482,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         const bool specRun = specMix > 0.0f;
         float gB[kSpecBands] = {1.f, 1.f, 1.f, 1.f};
         if (specRun)
-            for (int b = 0; b < kSpecBands; ++b) gB[b] = gBand[b].process(1.f - (b < 2 ? dLow : dHigh) * kickSpec.weight(b) * (1.f - env)) * ((b < 2 || !cutLows) ? cg : 1.f);
+            for (int b = 0; b < kSpecBands; ++b) gB[b] = gBand[b].process(1.f - (b < 2 ? dLow : dHigh) * kickSpec.weight(b) * (1.f - env)) * ((b < 2 || !cutLows) ? cg : hm);
         // spectral blend for one channel (the learner listens to the sidechain only)
         if (specRun && scActive) kickSpec.process(scMono, onset);
         auto specBlend = [&](int c, float x, float y) noexcept {
@@ -525,13 +536,15 @@ void MannaEngine::process(float* const* io, int numChannels,
         }
 
         // 5b. Auto gain (headroom): loudness match capped by peak, slow glide, -3..+6 dB.
-        if (cg > 0.999f) { // a phrase drop is intentional: don't let auto gain chase it
+        float outPkAg = outPk;
+        { const float ih = 1.0f / hm; ySq *= ih * ih; outPkAg *= ih; } // auto gain sees the un-humanized level
+        if (cg > 0.999f * hm) { // a phrase drop is intentional: don't let auto gain chase it
             agMsIn += agMsCoef * (xSq - agMsIn);
             agMsOut += agMsCoef * (ySq - agMsOut);
         }
         // peak hold (3 s) then release, so a peak every beat/bar is never forgotten in between
         if (xPk >= agPkIn) { agPkIn = xPk; agHoldIn = agHoldSamples; } else if (agHoldIn > 0) --agHoldIn; else agPkIn *= agPkDecay;
-        if (outPk >= agPkOut) { agPkOut = outPk; agHoldOut = agHoldSamples; } else if (agHoldOut > 0) --agHoldOut; else agPkOut *= agPkDecay;
+        if (outPkAg >= agPkOut) { agPkOut = outPkAg; agHoldOut = agHoldSamples; } else if (agHoldOut > 0) --agHoldOut; else agPkOut *= agPkDecay;
         if ((sampleCounter++ & 31u) == 0u) {
             if (!autoGainOn) agTarget = 1.0f;
             else if (agWarm >= agHoldSamples && agMsIn > 1.0e-10f && agMsOut > 1.0e-10f && agPkOut > 1.0e-6f) {

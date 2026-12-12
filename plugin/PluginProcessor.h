@@ -40,6 +40,8 @@ public:
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
+    void getSoundState(juce::MemoryBlock&);       // message thread: state without UI size (undo/redo)
+    void setSoundState(const juce::MemoryBlock&);
 
     // Message-thread API for the editor
     juce::AudioProcessorValueTreeState apvts;

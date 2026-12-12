@@ -61,6 +61,7 @@ public:
 class PillButton : public juce::Button {
 public:
     PillButton() : juce::Button({}) {}
+    bool chevron = true;
     void paintButton(juce::Graphics&, bool over, bool down) override;
 };
 
@@ -181,7 +182,15 @@ private:
     mannaui::PillToggle spectral;
     mannaui::PillButton shapesBtn;
     mannaui::DragPill swing, humanize;
-    mannaui::PillButton patternsBtn, cutsBtn;
+    mannaui::PillButton patternsBtn, cutsBtn, undoBtn, redoBtn;
+    std::vector<juce::MemoryBlock> undoStack, redoStack;
+    juce::MemoryBlock lastSnap;
+    int snapFrames = 0;
+    void trackUndo();
+    void undo();
+    void redo();
+    void afterStateRestore();
+    bool keyPressed(const juce::KeyPress&) override;
     void showCutsMenu();
     void refreshCutsText();
     int grooveShownFrames = 0;

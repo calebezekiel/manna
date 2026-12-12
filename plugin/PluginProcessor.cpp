@@ -124,10 +124,8 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     p.swing.store(pSwing->load(), std::memory_order_relaxed);
     p.gateHumanize.store(pGateHuman->load(), std::memory_order_relaxed);
     {
-        static constexpr int bars[4] = {0, 4, 8, 16};
-        static constexpr float beats[4] = {0.5f, 1.0f, 2.0f, 4.0f};
-        p.cutBars.store(bars[juce::jlimit(0, 3, (int)pCutEvery->load())], std::memory_order_relaxed);
-        p.cutBeats.store(beats[juce::jlimit(0, 3, (int)pCutLen->load())], std::memory_order_relaxed);
+        p.cutBars.store(manna::cutBarsFromIndex((int)pCutEvery->load()), std::memory_order_relaxed);
+        p.cutBeats.store(manna::cutBeatsFromIndex((int)pCutLen->load()), std::memory_order_relaxed);
         p.cutStyle.store((int)pCutStyle->load(), std::memory_order_relaxed);
     }
 
@@ -274,13 +272,15 @@ void MannaProcessor::setCurrentProgram(int index) {
     set("kickfocus", pr.kickFocus ? 1.f : 0.f);
     set("gatesteps", (float)pr.gateSteps); set("gatediv", (float)pr.gateDivision);
     set("gateatk", pr.gateAttackMs); set("gaterel", pr.gateReleaseMs);
+    set("swing", pr.swing); set("gatehuman", pr.gateHumanize); set("spectral", pr.spectral ? 1.f : 0.f);
+    set("cutevery", (float)pr.cutEvery); set("cutlen", (float)pr.cutLen); set("cutstyle", (float)pr.cutStyle);
     {
         const SpinLock::ScopedLockType sl(curveLock);
         curve.assign(pr.curve.points.begin(), pr.curve.points.begin() + pr.curve.count);
         curveTension = pr.curve.tension;
     }
     pushCurveToEngine();
-    for (int s = 0; s < 32; ++s) setGateLevel(s, 1.0f);
+    for (int s = 0; s < 32; ++s) setGateLevel(s, (pr.gateAccent == 0u || ((pr.gateAccent >> s) & 1u)) ? 1.0f : 0.6f);
     setGatePattern(pr.gatePattern);
 }
 
@@ -297,6 +297,18 @@ bool MannaProcessor::pollAutoFitAndApply(manna::AutoFitResult& r) {
 }
 
 // ---------------- state ----------------
+void MannaProcessor::getSoundState(MemoryBlock& dest) {
+    const double s = uiScale; const bool e = uiExpanded;
+    uiScale = 1.0; uiExpanded = false;          // message thread only: UI size is not part of undo
+    getStateInformation(dest);
+    uiScale = s; uiExpanded = e;
+}
+void MannaProcessor::setSoundState(const MemoryBlock& src) {
+    const double s = uiScale; const bool e = uiExpanded;
+    setStateInformation(src.getData(), (int)src.getSize());
+    uiScale = s; uiExpanded = e;
+}
+
 void MannaProcessor::getStateInformation(MemoryBlock& dest) {
     auto state = apvts.copyState();
     String pts;
