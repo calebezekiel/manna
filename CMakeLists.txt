@@ -11,7 +11,7 @@ endif()
 option(MANNA_SANITIZE "Build with sanitizers (address,undefined or thread)" "")
 
 add_library(manna_core STATIC
-  src/EnvelopeLUT.cpp src/TriggerDetector.cpp src/MannaEngine.cpp src/Presets.cpp)
+  src/EnvelopeLUT.cpp src/TriggerDetector.cpp src/MannaEngine.cpp src/Presets.cpp src/Shapes.cpp)
 target_include_directories(manna_core PUBLIC src)
 if(MSVC)
   target_compile_options(manna_core PRIVATE /W4)

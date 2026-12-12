@@ -45,7 +45,10 @@ constexpr int kMaxChannels = 8;
 // LinkListen: ducks to kicks published over the COVENANT link (no routing; adds linkLatencySamples()).
 // LinkSend: passes audio untouched and publishes the kicks it hears to the link.
 enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4, LinkListen = 5, LinkSend = 6 };
-enum class Division : int { Quarter = 0, Eighth, Sixteenth, DottedEighth, Half, Bar, ThirtySecond };
+// Appended values only (saved states store the index).
+enum class Division : int { Quarter = 0, Eighth, Sixteenth, DottedEighth, Half, Bar, ThirtySecond,
+                            QuarterTriplet, EighthTriplet, SixteenthTriplet, TwoBars };
+constexpr int kNumDivisions = 11;
 
 double divisionBeats(Division d) noexcept;
 
@@ -80,6 +83,8 @@ struct EngineParams {
     std::atomic<bool>  autoGain{true};
     // Spectral ducking: duck each of 4 bands by how much of it the kick owns (learned from the sidechain).
     std::atomic<bool>  spectral{false};
+    // Swing 0..1: every second division (and gate step) lands later; 1 = offbeat at 75% of the pair.
+    std::atomic<float> swing{0.0f};
 };
 
 struct VisualFrame { float inPeak, scPeak, outPeak, gainLow; }; // one per 64 samples

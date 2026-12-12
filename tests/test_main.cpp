@@ -14,6 +14,7 @@
 #include <vector>
 #include "../src/MannaEngine.h"
 #include "../src/Presets.h"
+#include "../src/Shapes.h"
 
 // ---------------- allocation tracker (proves zero allocs in process) ----------------
 static std::atomic<long> gAllocs{0};
@@ -659,10 +660,65 @@ static void testLink() {
     }
 }
 
+static int countDips(const std::vector<float>& g) {
+    int dips = 0; bool in = false;
+    for (float v : g) { if (!in && v < 0.3f) { ++dips; in = true; } else if (v > 0.7f) in = false; }
+    return dips;
+}
+static std::vector<float> swingRun(int block, Mode m) {
+    MannaEngine e; e.prepare(48000, 4096, 2); e.setCurve(sharpCurve());
+    e.params().mode = (int)m; e.params().division = (int)Division::Eighth; e.params().swing = 0.6f;
+    e.params().gateDivision = (int)Division::Sixteenth; e.params().gatePattern = 0xB6B5u; e.reset();
+    auto x = sine(48000, 70, 4.0, 0.5f);
+    for (size_t i = 0; i < x.size(); ++i) x[i] += 0.2f * (float)std::cos(2 * kPi * 2500 * i / 48000.0);
+    return run(e, 48000, x, nullptr, block, 123).l;
+}
+static void testRhythm() {
+    const double fs = 48000, bpm = 120; // beat = 24000 samples
+    MannaEngine e; e.prepare(fs, 512, 2); e.setCurve(sharpCurve());
+    e.params().mode = (int)Mode::Sync; e.params().autoPreDuck = false;
+    auto x = sine(fs, 50, 4.0, 0.5f);
+    struct { Division d; int expect; const char* n; } cases[] = {{Division::QuarterTriplet, 12, "1/4T"}, {Division::EighthTriplet, 24, "1/8T"},
+                                                                 {Division::SixteenthTriplet, 48, "1/16T"}, {Division::TwoBars, 1, "2 BARS"}};
+    for (auto& c : cases) {
+        e.params().division = (int)c.d; e.reset();
+        const int dips = countDips(run(e, fs, x, nullptr, 512, bpm).gL);
+        check(dips == c.expect, (std::string("Sync division ") + c.n + ": correct number of ducks in 4 s @120 BPM").c_str(), fmt("%.0f ducks (expected %.0f)", dips, c.expect));
+    }
+    // Swing 100% on 1/8: the off-beat duck moves from 50% to 75% of the beat.
+    e.params().division = (int)Division::Eighth; e.params().swing = 1.0f; e.reset();
+    auto o = run(e, fs, x, nullptr, 512, bpm);
+    const float atHalf = o.gL[24000 + 12000 + 200], atThreeQ = o.gL[24000 + 18000 + 200];
+    check(atHalf > 0.9f && atThreeQ < 0.2f && countDips(o.gL) == 16, "Swing 100%: off-beat duck lands at 75% of the beat, same duck count",
+          fmt("gain at 50%% %.3f, at 75%% %.3f", atHalf, atThreeQ));
+    // Swing on the gate: 1/8 off-beat pattern opens at 75% instead of 50%.
+    MannaEngine g; g.prepare(fs, 512, 2); applyPreset(g, 8); g.params().swing = 1.0f; g.reset();
+    auto og = run(g, fs, sine(fs, 300, 4.0, 0.5f), nullptr, 512, bpm);
+    check(og.gL[24000 + 15000] < 0.05f && og.gL[24000 + 20000] > 0.95f, "Swing 100%: gate off-beat step opens at 75% of the beat",
+          fmt("gain at 62%% %.3f, at 83%% %.3f", og.gL[24000 + 15000], og.gL[24000 + 20000]));
+    check(std::max(maxStep(o.gL), maxStep(og.gL)) <= slewBound(fs), "Swing: ducks and gate edges stay click-free");
+    for (Mode m : {Mode::Sync, Mode::Gate}) {
+        auto ref = swingRun(4096, m); double worst = 0;
+        for (int b : {1, 7, 333, 512}) { auto r = swingRun(b, m); for (size_t i = 0; i < r.size(); ++i) worst = std::max(worst, (double)std::fabs(r[i] - ref[i])); }
+        check(worst < 1e-5, ("Swing 60%: block-size invariance, mode " + std::to_string((int)m)).c_str(), fmt("max diff %.2e", worst));
+    }
+    // Shape gallery: every shape rasterizes inside [0,1] and runs clean.
+    bool shapesOk = true; float worstStep = 0;
+    for (int i = 0; i < kNumShapes; ++i) {
+        LutTable t; rasterizeCurve(shape(i).curve, t);
+        for (float v : t) if (!(v >= 0.0f && v <= 1.0f)) shapesOk = false;
+        MannaEngine s; s.prepare(fs, 512, 2); s.setCurve(shape(i).curve); s.params().mode = (int)Mode::Sync; s.reset();
+        auto so = run(s, fs, sine(fs, 60, 2.0, 0.5f), nullptr, 512, bpm);
+        if (!allFinite(so.l)) shapesOk = false;
+        worstStep = std::max(worstStep, maxStep(so.gL));
+    }
+    check(shapesOk && worstStep <= slewBound(fs), "Shape gallery: 16 shapes stay in range, finite and click-free", fmt("worst gain step %.4f", worstStep));
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
-    testAutoFit(); testGate(); testBlockSizeInvariance(); testSampleRateInvariance();
+    testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testSampleRateInvariance();
     testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);

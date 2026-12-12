@@ -57,6 +57,21 @@ public:
     void paintButton(juce::Graphics&, bool over, bool down) override;
 };
 
+// Momentary live-drawn pill (opens a menu, e.g. SHAPES).
+class PillButton : public juce::Button {
+public:
+    PillButton() : juce::Button({}) {}
+    void paintButton(juce::Graphics&, bool over, bool down) override;
+};
+
+// Drag-to-set value pill (e.g. SWING 54%). Vertical drag, double-click resets.
+class DragPill : public juce::Slider {
+public:
+    DragPill() : juce::Slider(juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox) {}
+    juce::String label;
+    void paint(juce::Graphics&) override;
+};
+
 // Momentary button over painted art (SAVE, LOAD, PRESETS, AUTO-FIT, view switch).
 class ArtButton : public juce::Button {
 public:
@@ -161,6 +176,9 @@ private:
     std::vector<std::unique_ptr<mannaui::ValueText>> pills;
     mannaui::LedToggle soloLow, preDuck, kickFocus, autoGain;
     mannaui::PillToggle spectral;
+    mannaui::PillButton shapesBtn;
+    mannaui::DragPill swing;
+    void showShapeMenu();
     mannaui::ArtButton autoFit, presetsBtn, saveBtn, loadBtn, viewBtnExp;
     juce::ComboBox presetBox, gateDivBox, modeBox, divisionBox;
     mannaui::Meter meterIn, meterOut;

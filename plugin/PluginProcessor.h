@@ -10,6 +10,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "MannaEngine.h"
 #include "Presets.h"
+#include "Shapes.h"
 #include "Smoother.h"
 
 class MannaProcessor : public juce::AudioProcessor, private juce::AsyncUpdater,
@@ -44,6 +45,7 @@ public:
     manna::MannaEngine& engine() noexcept { return eng; }
     std::vector<manna::CurvePoint> getCurvePoints() const;
     void setCurvePoints(const std::vector<manna::CurvePoint>& pts);
+    void applyShape(int index); // message thread: one-click shape from the gallery
     float getCurveTension() const { return curveTension; }
     uint32_t getGatePattern() const { return static_cast<uint32_t>(gatePattern.load()); }
     void setGatePattern(uint32_t pattern);
@@ -81,7 +83,7 @@ private:
     std::atomic<float>* pXover = nullptr; std::atomic<float>* pSolo = nullptr; std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pPreDuck = nullptr; std::atomic<float>* pOffset = nullptr; std::atomic<float>* pThresh = nullptr;
     std::atomic<float>* pKickFocus = nullptr; std::atomic<float>* pGateSteps = nullptr; std::atomic<float>* pGateDiv = nullptr;
-    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr;
+    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr; std::atomic<float>* pSwing = nullptr;
     manna::OnePoleSmoother outSmoother;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MannaProcessor)
@@ -101,5 +103,5 @@ inline int indexFromMode(manna::Mode m) {
                  case manna::Mode::LinkListen: return 5; case manna::Mode::LinkSend: return 6; }
     return 0;
 }
-inline const juce::StringArray& divisionNames() { static juce::StringArray a{"1/4", "1/8", "1/16", "1/8D", "1/2", "1 BAR", "1/32"}; return a; }
+inline const juce::StringArray& divisionNames() { static juce::StringArray a{"1/4", "1/8", "1/16", "1/8D", "1/2", "1 BAR", "1/32", "1/4T", "1/8T", "1/16T", "2 BARS"}; return a; }
 }

@@ -118,6 +118,31 @@ void PillToggle::paintButton(Graphics& g, bool over, bool) {
     g.drawText(getButtonText(), r.withTrimmedLeft(r.getHeight() * 1.05f).withTrimmedRight(r.getHeight() * 0.35f), Justification::centred, false);
 }
 
+void PillButton::paintButton(Graphics& g, bool over, bool down) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(colours::ink.withAlpha(down ? 0.98f : (over ? 0.92f : 0.78f))); g.fillRoundedRectangle(r, r.getHeight() * 0.5f);
+    g.setColour(colours::goldDeep.brighter(over ? 0.6f : 0.25f)); g.drawRoundedRectangle(r, r.getHeight() * 0.5f, 1.0f);
+    g.setColour(over ? colours::goldHi : colours::textDim); g.setFont(sans(r.getHeight() * 0.52f, 0.06f));
+    auto t = r.withTrimmedLeft(r.getHeight() * 0.45f).withTrimmedRight(r.getHeight() * 0.9f);
+    g.drawText(getButtonText(), t, Justification::centred, false);
+    const float cx = r.getRight() - r.getHeight() * 0.62f, cy = r.getCentreY(), s = r.getHeight() * 0.14f;
+    Path tri; tri.addTriangle(cx - s, cy - s * 0.6f, cx + s, cy - s * 0.6f, cx, cy + s * 0.8f);
+    g.fillPath(tri);
+}
+
+void DragPill::paint(Graphics& g) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    const bool over = isMouseOverOrDragging();
+    g.setColour(colours::ink.withAlpha(over ? 0.92f : 0.78f)); g.fillRoundedRectangle(r, r.getHeight() * 0.5f);
+    const float v = (float)valueToProportionOfLength(getValue());
+    auto bar = r.reduced(r.getHeight() * 0.32f, r.getHeight() * 0.40f).withTrimmedTop(r.getHeight() * 0.38f);
+    g.setColour(colours::blueGlow.withAlpha(0.25f)); g.fillRoundedRectangle(bar, bar.getHeight() * 0.5f);
+    g.setColour(colours::blueGlow.withAlpha(0.9f)); g.fillRoundedRectangle(bar.withWidth(jmax(bar.getHeight(), bar.getWidth() * v)), bar.getHeight() * 0.5f);
+    g.setColour(colours::goldDeep.brighter(over ? 0.6f : 0.25f)); g.drawRoundedRectangle(r, r.getHeight() * 0.5f, 1.0f);
+    g.setColour(v > 0.0f ? colours::goldHi : colours::textDim); g.setFont(sans(r.getHeight() * 0.48f, 0.06f));
+    g.drawText(label + " " + String(roundToInt(v * 100.0f)) + "%", r.withTrimmedBottom(r.getHeight() * 0.28f), Justification::centred, false);
+}
+
 void ArtButton::paintButton(Graphics& g, bool over, bool down) {
     auto b = getLocalBounds().toFloat();
     switch (kind) {
@@ -411,6 +436,16 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     bAtt.push_back(std::make_unique<BA>(proc.apvts, "spectral", spectral));
     content.addAndMakeVisible(spectral); spectral.setBounds(380, 78, 66, 18);
 
+    shapesBtn.setButtonText("SHAPES");
+    shapesBtn.setTooltip("SHAPES: 16 one-click pump shapes. You can still drag the curve after.");
+    shapesBtn.onClick = [this] { showShapeMenu(); };
+    content.addAndMakeVisible(shapesBtn); shapesBtn.setBounds(22, 78, 66, 18);
+    swing.label = "SWING";
+    swing.setTooltip("SWING: pushes every second pump and gate step later for groove. Drag up/down, double-click to reset.");
+    sAtt.push_back(std::make_unique<SA>(proc.apvts, "swing", swing));
+    swing.setDoubleClickReturnValue(true, 0.0);
+    content.addAndMakeVisible(swing); swing.setBounds(22, 252, 78, 20);
+
     auto button = [this](ArtButton& b, Rectangle<float> r, ArtButton::Kind kind, const char* tip, std::function<void()> fn) {
         b.kind = kind; b.setTooltip(tip); b.onClick = std::move(fn);
         content.addAndMakeVisible(b); b.setBounds(snap(r));
@@ -446,6 +481,7 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     };
 
     content.addAndMakeVisible(scope); scope.setBounds(snap(E::scope));
+    swing.toFront(false);
     content.addAndMakeVisible(gate); gate.setBounds(snap(E::gatesteps));
     gate.setTooltip("GATE STEPS (Gate mode): click or drag to paint. Right-click for length.");
     content.addAndMakeVisible(meterIn); meterIn.setBounds(snap(E::meter_in));
@@ -501,6 +537,28 @@ void MannaEditor::layoutContent() {
 void MannaEditor::syncPresetDisplay() {
     lastPreset = proc.getCurrentProgram();
     presetBox.setSelectedId(lastPreset + 1, dontSendNotification);
+}
+
+void MannaEditor::showShapeMenu() {
+    PopupMenu m;
+    m.addSectionHeader("PUMP SHAPES");
+    for (int i = 0; i < manna::kNumShapes; ++i) {
+        const auto& s = manna::shape(i);
+        manna::LutTable t; manna::rasterizeCurve(s.curve, t);
+        Path p; const float w = 40.0f, h = 16.0f;
+        for (int k = 0; k <= 40; ++k) {
+            const float y = h - h * t[(size_t)(k * (manna::kLutSize - 1) / 40)];
+            if (k == 0) p.startNewSubPath(0.0f, y); else p.lineTo((float)k * w / 40.0f, y);
+        }
+        auto d = std::make_unique<DrawablePath>();
+        d->setPath(p); d->setFill(Colours::transparentBlack);
+        d->setStrokeFill(colours::blueGlow); d->setStrokeType(PathStrokeType(1.6f));
+        PopupMenu::Item it(s.name); it.itemID = i + 1; it.image = std::move(d);
+        m.addItem(std::move(it));
+    }
+    m.showMenuAsync(PopupMenu::Options().withTargetComponent(&shapesBtn), [this](int r) {
+        if (r > 0) { proc.applyShape(r - 1); scope.reload(); }
+    });
 }
 
 void MannaEditor::showPresetMenu() {

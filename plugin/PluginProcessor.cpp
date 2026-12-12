@@ -37,6 +37,7 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
           AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v, int) { return String(v, v < 10.f ? 1 : 0) + " ms"; })));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"autogain", 1}, "Auto Gain", true));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"spectral", 1}, "Spectral Duck", false));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"swing", 1}, "Swing", NormalisableRange<float>(0.f, 1.f), 0.f, pct()));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"output", 1}, "Output", NormalisableRange<float>(-24.f, 12.f, 0.1f), 0.f,
           AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v, int) { return (v > 0.04f ? "+" : "") + String(v, 1) + " dB"; })));
     return l;
@@ -53,7 +54,7 @@ MannaProcessor::MannaProcessor()
     pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
     pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
     pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
-    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral"); pSwing = apvts.getRawParameterValue("swing");
     const auto& d = manna::factoryPreset(1);
     curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
     curveTension = d.curve.tension;
@@ -116,6 +117,7 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     p.gateReleaseMs.store(pGateRel->load(), std::memory_order_relaxed);
     p.autoGain.store(pAutoGain->load() > 0.5f, std::memory_order_relaxed);
     p.spectral.store(pSpectral->load() > 0.5f, std::memory_order_relaxed);
+    p.swing.store(pSwing->load(), std::memory_order_relaxed);
 
     // Host transport
     manna::TransportInfo tr;
@@ -181,6 +183,16 @@ void MannaProcessor::setCurvePoints(const std::vector<manna::CurvePoint>& pts) {
         const SpinLock::ScopedLockType sl(curveLock);
         curve = pts;
         if (curve.size() > (size_t)manna::kMaxCurvePoints) curve.resize((size_t)manna::kMaxCurvePoints);
+    }
+    pushCurveToEngine();
+}
+
+void MannaProcessor::applyShape(int index) {
+    const auto& s = manna::shape(index);
+    {
+        const SpinLock::ScopedLockType sl(curveLock);
+        curve.assign(s.curve.points.begin(), s.curve.points.begin() + s.curve.count);
+        curveTension = s.curve.tension;
     }
     pushCurveToEngine();
 }

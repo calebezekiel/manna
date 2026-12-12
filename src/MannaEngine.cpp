@@ -13,6 +13,10 @@ double divisionBeats(Division d) noexcept {
         case Division::Half:         return 2.0;
         case Division::Bar:          return 4.0;
         case Division::ThirtySecond: return 0.125;
+        case Division::QuarterTriplet:   return 2.0 / 3.0;
+        case Division::EighthTriplet:    return 1.0 / 3.0;
+        case Division::SixteenthTriplet: return 1.0 / 6.0;
+        case Division::TwoBars:          return 8.0;
     }
     return 1.0;
 }
@@ -120,7 +124,7 @@ void MannaEngine::process(float* const* io, int numChannels,
     const LutTable& table = lut.acquire();
     const Mode mode = static_cast<Mode>(p.mode.load(std::memory_order_relaxed));
     const int divIdx = p.division.load(std::memory_order_relaxed);
-    const double divBeats = divisionBeats(static_cast<Division>(divIdx < 0 || divIdx > 6 ? 0 : divIdx));
+    const double divBeats = divisionBeats(static_cast<Division>(divIdx < 0 || divIdx >= kNumDivisions ? 0 : divIdx));
     const float depth = clampf(p.depth.load(std::memory_order_relaxed), 0.f, 1.f);
     const float dLow = depth * clampf(p.lowDepth.load(std::memory_order_relaxed), 0.f, 1.f);
     const float dHigh = depth * clampf(p.highDepth.load(std::memory_order_relaxed), 0.f, 1.f);
@@ -156,9 +160,25 @@ void MannaEngine::process(float* const* io, int numChannels,
     int gSteps = p.gateSteps.load(std::memory_order_relaxed);
     gSteps = gSteps < 1 ? 1 : (gSteps > 32 ? 32 : gSteps);
     const int gDivIdx = p.gateDivision.load(std::memory_order_relaxed);
-    const double gStepBeats = divisionBeats(static_cast<Division>(gDivIdx < 0 || gDivIdx > 6 ? 2 : gDivIdx));
+    const double gStepBeats = divisionBeats(static_cast<Division>(gDivIdx < 0 || gDivIdx >= kNumDivisions ? 2 : gDivIdx));
     gate.setTimes(clampf(p.gateAttackMs.load(std::memory_order_relaxed), 0.f, 100.f),
                   clampf(p.gateReleaseMs.load(std::memory_order_relaxed), 0.f, 500.f));
+
+    // Swing: pairs of divisions/steps split (1+s):(1-s) instead of 1:1. s = 0 keeps the
+    // original straight math exactly (bit-identical to 0.10).
+    const double swingS = 0.5 * clampf(p.swing.load(std::memory_order_relaxed), 0.f, 1.f);
+    auto syncPhase = [&](double cyc) noexcept -> float {
+        if (swingS <= 0.0) return static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv);
+        const double pr = std::floor(cyc * 0.5), r = cyc - 2.0 * pr, a = 1.0 + swingS;
+        const double el = r < a ? r : r - a, len = r < a ? a : 2.0 - a;
+        return static_cast<float>(el / (lenOverDiv < len ? lenOverDiv : len)); // short (swung) cycles squeeze the shape
+    };
+    auto gateStepAt = [&](double beat) noexcept -> int {
+        const double u = beat / gStepBeats;
+        double gs = std::floor(u);
+        if (swingS > 0.0) { const double pr = std::floor(u * 0.5); gs = 2.0 * pr + ((u - 2.0 * pr) < 1.0 + swingS ? 0.0 : 1.0); }
+        return static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+    };
 
     // Band split only when the bands are treated differently. Equal depths (incl. 0 depth)
     // = full-band path: bit-transparent, no LR4 phase rotation/peak overshoot, less CPU.
@@ -260,12 +280,9 @@ void MannaEngine::process(float* const* io, int numChannels,
         const float tm = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
                        : ((mode == Mode::Auto || mode == Mode::LinkListen) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
-        double cyc = (beatPos + offsetBeats) / divBeats;
-        const float ph = static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv);
-        const float eSync = readLut(table, ph);
+        const float eSync = readLut(table, syncPhase((beatPos + offsetBeats) / divBeats));
         const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
-        const double gs = std::floor(beatPos / gStepBeats);
-        const int step = static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+        const int step = gateStepAt(beatPos);
         gate.reset(((gPattern >> step) & 1u) ? 1.f : 0.f);
         float env = eSync + trigMix * (eTrig - eSync);
         env = env + gateMix * (gate.current() - env);
@@ -308,11 +325,9 @@ void MannaEngine::process(float* const* io, int numChannels,
         // +1e-9 beat (~0.5 us): keeps sample-exact boundaries on the same side regardless of
         // how the host's ppq was rounded, so output is identical for every block size.
         const double beat = beatPos + i * beatInc + 1e-9;
-        const double cyc = (beat + offsetBeats) / divBeats;
-        const float eSync = readLut(table, static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv));
+        const float eSync = readLut(table, syncPhase((beat + offsetBeats) / divBeats));
         const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
-        const double gs = std::floor(beat / gStepBeats);
-        const int step = static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+        const int step = gateStepAt(beat);
         const float eGate = gate.process(((gPattern >> step) & 1u) ? 1.f : 0.f);
         if (sinceTrigger < (int64_t(1) << 40)) ++sinceTrigger;
         if (sinceAnyHit < (int64_t(1) << 40)) ++sinceAnyHit;
