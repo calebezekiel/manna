@@ -272,7 +272,7 @@ void Scope::mouseDoubleClick(const MouseEvent& e) {
 
 // =============================== GateSteps ===============================
 // Cells in four groups of four, matching the painted plate (20-unit cells, small and group gaps).
-Rectangle<float> GateSteps::cell(int i) const {
+Rectangle<float> GateSteps::cell16(int i) const {
     const float W = (float)getWidth(), H = (float)getHeight();
     const float x0 = W * 0.0253f, span = W * 0.951f;            // painted cells run from 870 to 1247
     const float small = span * 0.0074f, group = span * 0.0204f;
@@ -281,47 +281,74 @@ Rectangle<float> GateSteps::cell(int i) const {
     const float ch = jmin(H * 0.64f, cw * 1.03f);
     return {x, H * 0.5f - ch * 0.5f, cw, ch};
 }
+Rectangle<float> GateSteps::cell(int i) const {
+    if (cellCount() == 16) return cell16(i);
+    auto r = cell16(i / 2);                                       // 32 steps: each painted cell holds two
+    const float hw = (r.getWidth() - 1.5f) * 0.5f;
+    return (i & 1) ? r.withTrimmedLeft(hw + 1.5f) : r.withWidth(hw);
+}
+int GateSteps::cellCount() const { return roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load()) > 16 ? 32 : 16; }
 int GateSteps::stepAt(float x) const {
-    for (int i = 0; i < 16; ++i) { auto c = cell(i); if (x < c.getRight() + 2.0f) return i; }
-    return 15;
+    const int n = cellCount();
+    for (int i = 0; i < n; ++i) { auto c = cell(i); if (x < c.getRight() + 1.0f) return i; }
+    return n - 1;
 }
 void GateSteps::paint(Graphics& g) {
     const uint32_t pat = proc.getGatePattern();
     const int steps = roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load());
     const bool gateMode = roundToInt(proc.apvts.getRawParameterValue("mode")->load()) == 4;
-    for (int i = 0; i < 16; ++i) {
+    const int n = cellCount();
+    const float rad = n == 32 ? 2.0f : 3.0f;
+    if (n == 32) // cover the painted 16-cell faces so half cells read cleanly
+        for (int i = 0; i < 16; ++i) { g.setColour(Colour(0xff050a12)); g.fillRoundedRectangle(cell16(i).expanded(0.6f), 3.5f); }
+    for (int i = 0; i < n; ++i) {
         auto r = cell(i);
         const bool on = (pat >> i) & 1u;
         if (i >= steps) {
-            g.setColour(Colour(0xff060b13)); g.fillRoundedRectangle(r, 3.0f);
-            g.setColour(Colour(0xff17222f)); g.drawRoundedRectangle(r, 3.0f, 0.8f);
+            g.setColour(Colour(0xff060b13)); g.fillRoundedRectangle(r, rad);
+            g.setColour(Colour(0xff17222f)); g.drawRoundedRectangle(r, rad, 0.8f);
             continue;
         }
         if (on) {
-            const float a = gateMode ? 1.0f : 0.7f;
-            g.setColour(colours::amber.withAlpha(0.20f * a)); g.fillRoundedRectangle(r.expanded(3.0f), 5.0f);
+            const float a = gateMode ? 1.0f : 0.7f, lv = jlimit(0.05f, 1.0f, proc.getGateLevel(i));
+            g.setColour(Colour(0xff2a1a08)); g.fillRoundedRectangle(r, rad);                // empty part = volume headroom
+            auto f = r.withTrimmedTop(r.getHeight() * (1.0f - lv));
+            g.setColour(colours::amber.withAlpha(0.20f * a * lv)); g.fillRoundedRectangle(r.expanded(n == 32 ? 1.5f : 3.0f), rad + 2.0f);
             g.setGradientFill(ColourGradient(colours::goldHi.withMultipliedAlpha(a), r.getCentreX(), r.getY(), Colour(0xffe09a3a).withMultipliedAlpha(a), r.getCentreX(), r.getBottom(), false));
-            g.fillRoundedRectangle(r, 3.0f);
-            g.setColour(Colour(0xfffff3cf).withAlpha(0.9f * a)); g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 0.8f);
+            g.fillRoundedRectangle(f, rad);
+            g.setColour(Colour(0xfffff3cf).withAlpha(0.9f * a)); g.drawRoundedRectangle(r.reduced(0.5f), rad, 0.8f);
         } else {
             g.setGradientFill(ColourGradient(Colour(0xff17406e), r.getCentreX(), r.getY(), Colour(0xff0b2140), r.getCentreX(), r.getBottom(), false));
-            g.fillRoundedRectangle(r, 3.0f);
-            g.setColour(Colour(0xff3d78b4)); g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 0.8f);
+            g.fillRoundedRectangle(r, rad);
+            g.setColour(Colour(0xff3d78b4)); g.drawRoundedRectangle(r.reduced(0.5f), rad, 0.8f);
         }
     }
 }
-void GateSteps::mouseDown(const MouseEvent& e) {
-    if (e.mods.isPopupMenu()) {
-        PopupMenu m; const int steps = roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load());
-        m.addSectionHeader("GATE LENGTH");
-        for (int s : {4, 6, 8, 12, 16}) m.addItem(s, String(s) + " steps", true, s == steps);
-        m.showMenuAsync(PopupMenu::Options().withTargetComponent(this), [this](int r) {
-            if (r <= 0) return;
-            auto* prm = proc.apvts.getParameter("gatesteps");
-            prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->convertTo0to1((float)r)); prm->endChangeGesture(); repaint();
-        });
-        return;
+void GateSteps::showMenu() {
+    PopupMenu m, pats; const int steps = roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load());
+    String cat;
+    for (int i = 0; i < manna::kNumGatePatterns; ++i) {
+        const auto& gp = manna::gatePattern(i);
+        if (cat != gp.category) { cat = gp.category; pats.addSectionHeader(cat.toUpperCase()); }
+        pats.addItem(100 + i, gp.name);
     }
+    m.addSubMenu("Patterns", pats);
+    m.addItem(200, "Random (musical)");
+    m.addItem(201, "Reset volumes");
+    m.addSectionHeader("GATE LENGTH");
+    for (int s : {4, 6, 8, 12, 16, 24, 32}) m.addItem(s, String(s) + " steps", true, s == steps);
+    m.showMenuAsync(PopupMenu::Options().withTargetComponent(this), [this](int r) {
+        if (r <= 0) return;
+        if (r >= 100 && r < 100 + manna::kNumGatePatterns) proc.applyGatePattern(r - 100);
+        else if (r == 200) proc.randomizeGate();
+        else if (r == 201) for (int s = 0; s < 32; ++s) proc.setGateLevel(s, 1.0f);
+        else if (r <= 32) proc.setParamPlain("gatesteps", (float)r);
+        repaint();
+    });
+}
+void GateSteps::mouseDown(const MouseEvent& e) {
+    if (e.mods.isPopupMenu()) { showMenu(); return; }
+    levelDrag = e.mods.isShiftDown() || e.mods.isAltDown();
     const int s = stepAt(e.position.x);
     paintValue = !((proc.getGatePattern() >> s) & 1u);
     lastStep = -1; mouseDrag(e);
@@ -329,6 +356,12 @@ void GateSteps::mouseDown(const MouseEvent& e) {
 void GateSteps::mouseDrag(const MouseEvent& e) {
     if (e.mods.isPopupMenu()) return;
     const int s = stepAt(e.position.x);
+    if (levelDrag) { // SHIFT-drag: draw step volumes
+        auto r = cell(s);
+        proc.setGateLevel(s, jlimit(0.05f, 1.0f, (r.getBottom() - e.position.y) / r.getHeight()));
+        if (!((proc.getGatePattern() >> s) & 1u)) proc.setGatePattern(proc.getGatePattern() | (1u << s));
+        repaint(); return;
+    }
     if (s == lastStep) return;
     lastStep = s;
     uint32_t pat = proc.getGatePattern();
@@ -445,6 +478,15 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     sAtt.push_back(std::make_unique<SA>(proc.apvts, "swing", swing));
     swing.setDoubleClickReturnValue(true, 0.0);
     content.addAndMakeVisible(swing); swing.setBounds(22, 252, 78, 20);
+    patternsBtn.setButtonText("PATTERNS");
+    patternsBtn.setTooltip("GATE PATTERNS: 30 factory patterns and a musical random.");
+    patternsBtn.onClick = [this] { gate.showMenu(); };
+    content.addAndMakeVisible(patternsBtn); patternsBtn.setBounds(872, 225, 84, 18);
+    humanize.label = "HUMAN";
+    humanize.setTooltip("HUMANIZE: small per-step volume and timing drift so the gate feels played, not programmed.");
+    sAtt.push_back(std::make_unique<SA>(proc.apvts, "gatehuman", humanize));
+    humanize.setDoubleClickReturnValue(true, 0.0);
+    content.addAndMakeVisible(humanize); humanize.setBounds(1160, 224, 86, 20);
 
     auto button = [this](ArtButton& b, Rectangle<float> r, ArtButton::Kind kind, const char* tip, std::function<void()> fn) {
         b.kind = kind; b.setTooltip(tip); b.onClick = std::move(fn);
@@ -483,7 +525,7 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     content.addAndMakeVisible(scope); scope.setBounds(snap(E::scope));
     swing.toFront(false);
     content.addAndMakeVisible(gate); gate.setBounds(snap(E::gatesteps));
-    gate.setTooltip("GATE STEPS (Gate mode): click or drag to paint. Right-click for length.");
+    gate.setTooltip("GATE STEPS (Gate mode): click or drag to paint. SHIFT-drag sets each step's volume. Right-click: patterns, random, length up to 32.");
     content.addAndMakeVisible(meterIn); meterIn.setBounds(snap(E::meter_in));
     content.addAndMakeVisible(meterOut); meterOut.setBounds(snap(E::meter_out));
 

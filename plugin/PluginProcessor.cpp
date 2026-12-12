@@ -29,7 +29,7 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"threshold", 1}, "SC Threshold", NormalisableRange<float>(-60.f, 0.f, 0.5f), -40.f,
           AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) { return String(v, 1) + " dB"; })));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"kickfocus", 1}, "Kick Focus", d.kickFocus));
-    l.add(std::make_unique<AudioParameterInt>(ParameterID{"gatesteps", 1}, "Gate Steps", 1, 16, 16));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{"gatesteps", 1}, "Gate Steps", 1, 32, 16));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"gatediv", 1}, "Gate Division", mannaui::divisionNames(), (int)manna::Division::Sixteenth));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gateatk", 1}, "Gate Attack", NormalisableRange<float>(0.f, 50.f, 0.1f, 0.5f), 1.f,
           AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v, int) { return String(v, v < 10.f ? 1 : 0) + " ms"; })));
@@ -38,6 +38,7 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"autogain", 1}, "Auto Gain", true));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"spectral", 1}, "Spectral Duck", false));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"swing", 1}, "Swing", NormalisableRange<float>(0.f, 1.f), 0.f, pct()));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gatehuman", 1}, "Gate Humanize", NormalisableRange<float>(0.f, 1.f), 0.f, pct()));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"output", 1}, "Output", NormalisableRange<float>(-24.f, 12.f, 0.1f), 0.f,
           AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v, int) { return (v > 0.04f ? "+" : "") + String(v, 1) + " dB"; })));
     return l;
@@ -54,7 +55,7 @@ MannaProcessor::MannaProcessor()
     pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
     pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
     pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
-    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral"); pSwing = apvts.getRawParameterValue("swing");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral"); pSwing = apvts.getRawParameterValue("swing"); pGateHuman = apvts.getRawParameterValue("gatehuman");
     const auto& d = manna::factoryPreset(1);
     curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
     curveTension = d.curve.tension;
@@ -118,6 +119,7 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     p.autoGain.store(pAutoGain->load() > 0.5f, std::memory_order_relaxed);
     p.spectral.store(pSpectral->load() > 0.5f, std::memory_order_relaxed);
     p.swing.store(pSwing->load(), std::memory_order_relaxed);
+    p.gateHumanize.store(pGateHuman->load(), std::memory_order_relaxed);
 
     // Host transport
     manna::TransportInfo tr;
@@ -198,8 +200,32 @@ void MannaProcessor::applyShape(int index) {
 }
 
 void MannaProcessor::setGatePattern(uint32_t pattern) {
-    gatePattern = (int)(pattern & 0xFFFFu);
+    gatePattern = (int)pattern;
     syncGatePatternToEngine();
+}
+
+float MannaProcessor::getGateLevel(int step) const {
+    return eng.params().gateLevel[juce::jlimit(0, 31, step)].load(std::memory_order_relaxed);
+}
+void MannaProcessor::setGateLevel(int step, float level) {
+    eng.params().gateLevel[juce::jlimit(0, 31, step)].store(juce::jlimit(0.0f, 1.0f, level), std::memory_order_relaxed);
+}
+void MannaProcessor::setParamPlain(const char* id, float plain) {
+    if (auto* prm = apvts.getParameter(id)) { prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->convertTo0to1(plain)); prm->endChangeGesture(); }
+}
+void MannaProcessor::applyGatePattern(int index) {
+    const auto& g = manna::gatePattern(index);
+    for (int s = 0; s < 32; ++s) setGateLevel(s, manna::gatePatternLevel(g, s));
+    setParamPlain("gatesteps", (float)g.steps);
+    setParamPlain("gatediv", (float)g.div);
+    setGatePattern(g.mask);
+}
+void MannaProcessor::randomizeGate() {
+    float lv[32];
+    const int steps = juce::roundToInt(pGateSteps->load());
+    const uint32_t m = manna::randomGatePattern((uint32_t)juce::Random::getSystemRandom().nextInt(), steps, lv);
+    for (int s = 0; s < 32; ++s) setGateLevel(s, lv[s]);
+    setGatePattern(m);
 }
 
 void MannaProcessor::setCurrentProgram(int index) {
@@ -222,6 +248,7 @@ void MannaProcessor::setCurrentProgram(int index) {
         curveTension = pr.curve.tension;
     }
     pushCurveToEngine();
+    for (int s = 0; s < 32; ++s) setGateLevel(s, 1.0f);
     setGatePattern(pr.gatePattern);
 }
 
@@ -248,6 +275,9 @@ void MannaProcessor::getStateInformation(MemoryBlock& dest) {
     }
     state.setProperty("curve", pts, nullptr);
     state.setProperty("gatePattern", gatePattern.load(), nullptr);
+    String lv;
+    for (int s = 0; s < 32; ++s) lv << String(getGateLevel(s), 4) << (s < 31 ? "," : "");
+    state.setProperty("gateLevels", lv, nullptr);
     state.setProperty("preset", currentPreset.load(), nullptr);
     state.setProperty("uiScale", uiScale, nullptr);
     state.setProperty("uiExpanded", uiExpanded, nullptr);
@@ -271,10 +301,14 @@ void MannaProcessor::setStateInformation(const void* data, int size) {
         curveTension = (float)state.getProperty("curveTension", curveTension);
     }
     gatePattern = (int)state.getProperty("gatePattern", gatePattern.load());
+    {
+        auto lv = StringArray::fromTokens(state.getProperty("gateLevels").toString(), ",", "");
+        for (int s = 0; s < 32; ++s) setGateLevel(s, s < lv.size() ? lv[s].getFloatValue() : 1.0f);
+    }
     currentPreset = (int)state.getProperty("preset", currentPreset.load());
     uiScale = juce::jlimit(0.6, 3.0, (double)state.getProperty("uiScale", uiScale));
     uiExpanded = (bool)state.getProperty("uiExpanded", uiExpanded);
-    for (auto prop : {"curve", "curveTension", "gatePattern", "preset", "uiScale", "uiExpanded", "stateVersion"})
+    for (auto prop : {"curve", "curveTension", "gatePattern", "gateLevels", "preset", "uiScale", "uiExpanded", "stateVersion"})
         state.removeProperty(prop, nullptr);
     apvts.replaceState(state);
     // Re-apply every parameter explicitly: APVTS skips a parameter whose snapped value already

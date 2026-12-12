@@ -85,6 +85,10 @@ struct EngineParams {
     std::atomic<bool>  spectral{false};
     // Swing 0..1: every second division (and gate step) lands later; 1 = offbeat at 75% of the pair.
     std::atomic<float> swing{0.0f};
+    // Gate step volumes 0..1 and humanize 0..1 (deterministic per-step level/timing drift).
+    std::atomic<float> gateLevel[32];
+    std::atomic<float> gateHumanize{0.0f};
+    EngineParams() noexcept { for (auto& l : gateLevel) l.store(1.0f, std::memory_order_relaxed); }
 };
 
 struct VisualFrame { float inPeak, scPeak, outPeak, gainLow; }; // one per 64 samples
@@ -96,6 +100,7 @@ public:
     void reset() noexcept;
 
     EngineParams& params() noexcept { return p; }
+    const EngineParams& params() const noexcept { return p; }
     void setCurve(const CurveSpec& spec) noexcept;   // message thread
     void requestAutoFit(int hits = 4) noexcept { detector.requestAutoFit(hits); }
     bool pollAutoFit(AutoFitResult& r) noexcept { return detector.pollAutoFit(r); }

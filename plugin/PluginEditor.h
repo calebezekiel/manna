@@ -117,11 +117,14 @@ public:
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
+    void showMenu();
 private:
+    juce::Rectangle<float> cell16(int i) const;
     juce::Rectangle<float> cell(int i) const;
+    int cellCount() const;
     int stepAt(float x) const;
     MannaProcessor& proc;
-    bool paintValue = true;
+    bool paintValue = true, levelDrag = false;
     int lastStep = -1;
 };
 
@@ -177,7 +180,8 @@ private:
     mannaui::LedToggle soloLow, preDuck, kickFocus, autoGain;
     mannaui::PillToggle spectral;
     mannaui::PillButton shapesBtn;
-    mannaui::DragPill swing;
+    mannaui::DragPill swing, humanize;
+    mannaui::PillButton patternsBtn;
     void showShapeMenu();
     mannaui::ArtButton autoFit, presetsBtn, saveBtn, loadBtn, viewBtnExp;
     juce::ComboBox presetBox, gateDivBox, modeBox, divisionBox;

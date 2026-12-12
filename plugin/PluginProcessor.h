@@ -11,6 +11,7 @@
 #include "MannaEngine.h"
 #include "Presets.h"
 #include "Shapes.h"
+#include "GatePatterns.h"
 #include "Smoother.h"
 
 class MannaProcessor : public juce::AudioProcessor, private juce::AsyncUpdater,
@@ -49,6 +50,11 @@ public:
     float getCurveTension() const { return curveTension; }
     uint32_t getGatePattern() const { return static_cast<uint32_t>(gatePattern.load()); }
     void setGatePattern(uint32_t pattern);
+    float getGateLevel(int step) const;          // 0..1, 32 steps
+    void setGateLevel(int step, float level);
+    void applyGatePattern(int index);            // message thread: factory pattern (mask, steps, division, volumes)
+    void randomizeGate();                        // message thread: musical random pattern at the current length
+    void setParamPlain(const char* id, float plain);
     void startAutoFit() { eng.requestAutoFit(4); }
     bool autoFitBusy() const { return eng.autoFitBusy(); }
     bool pollAutoFitAndApply(manna::AutoFitResult& r);   // writes Length + Crossover params
@@ -83,7 +89,7 @@ private:
     std::atomic<float>* pXover = nullptr; std::atomic<float>* pSolo = nullptr; std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pPreDuck = nullptr; std::atomic<float>* pOffset = nullptr; std::atomic<float>* pThresh = nullptr;
     std::atomic<float>* pKickFocus = nullptr; std::atomic<float>* pGateSteps = nullptr; std::atomic<float>* pGateDiv = nullptr;
-    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr; std::atomic<float>* pSwing = nullptr;
+    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr; std::atomic<float>* pSwing = nullptr; std::atomic<float>* pGateHuman = nullptr;
     manna::OnePoleSmoother outSmoother;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MannaProcessor)

@@ -15,6 +15,7 @@
 #include "../src/MannaEngine.h"
 #include "../src/Presets.h"
 #include "../src/Shapes.h"
+#include "../src/GatePatterns.h"
 
 // ---------------- allocation tracker (proves zero allocs in process) ----------------
 static std::atomic<long> gAllocs{0};
@@ -715,10 +716,45 @@ static void testRhythm() {
     check(shapesOk && worstStep <= slewBound(fs), "Shape gallery: 16 shapes stay in range, finite and click-free", fmt("worst gain step %.4f", worstStep));
 }
 
+static std::vector<float> humanRun(int block) {
+    MannaEngine e; e.prepare(48000, 4096, 2); e.params().mode = (int)Mode::Gate;
+    e.params().gatePattern = 0xF0F0F00Fu; e.params().gateSteps = 32; e.params().gateHumanize = 1.0f;
+    for (int s = 0; s < 32; ++s) e.params().gateLevel[s] = 0.3f + 0.02f * s;
+    e.reset();
+    auto x = sine(48000, 70, 4.0, 0.5f);
+    for (size_t i = 0; i < x.size(); ++i) x[i] += 0.2f * (float)std::cos(2 * kPi * 2500 * i / 48000.0);
+    return run(e, 48000, x, nullptr, block, 128).gL;
+}
+static void testGateUpgrade() {
+    const double fs = 48000, bpm = 120; // 1/16 = 6000 samples
+    MannaEngine e; e.prepare(fs, 512, 2); e.params().mode = (int)Mode::Gate;
+    e.params().gatePattern = 0xFFFFFFFFu; e.params().gateSteps = 32; e.params().gateDivision = (int)Division::Sixteenth;
+    for (int s = 0; s < 32; ++s) e.params().gateLevel[s] = (s % 4 == 0) ? 1.0f : 0.5f;
+    e.params().gateLevel[31] = 0.0f; e.reset();
+    auto o = run(e, fs, sine(fs, 300, 5.0, 0.5f), nullptr, 512, bpm);
+    const float acc = o.gL[3000], soft = o.gL[6000 + 3000], last = o.gL[31 * 6000 + 3000], wrap = o.gL[32 * 6000 + 3000];
+    check(std::fabs(acc - 1.0f) < 3e-3f && std::fabs(soft - 0.5f) < 3e-3f && last < 3e-3f && std::fabs(wrap - 1.0f) < 3e-3f,
+          "Gate volumes: per-step levels, step 32 plays, pattern wraps after 32", fmt("accent %.3f, soft %.3f, step32 %.3f", acc, soft, last));
+    check(maxStep(o.gL) <= slewBound(fs), "Gate volumes: level changes are click-free");
+    auto ref = humanRun(4096); double worst = 0;
+    for (int b : {1, 7, 333, 512}) { auto r = humanRun(b); for (size_t i = 0; i < r.size(); ++i) worst = std::max(worst, (double)std::fabs(r[i] - ref[i])); }
+    check(worst < 1e-6, "Humanize: identical for every block size and every playback", fmt("max diff %.2e", worst));
+    // Humanize actually varies the steps (but stays within -3.7 dB of the set level).
+    float lo = 1, hi = 0; for (int s = 0; s < 64; ++s) { float g = ref[(size_t)(s * 5625 + 4000)]; if (g > 0.01f) { lo = std::min(lo, g); hi = std::max(hi, g); } }
+    check(hi - lo > 0.05f && allFinite(ref), "Humanize: steps drift in level", fmt("open-step gain range %.3f..%.3f", lo, hi));
+    bool pOk = true;
+    for (int i = 0; i < kNumGatePatterns; ++i) { const auto& g = gatePattern(i); if (g.steps < 1 || g.steps > 32 || !(g.mask & ((g.steps == 32) ? 0xFFFFFFFFu : ((1u << g.steps) - 1u)))) pOk = false; }
+    float lv1[32], lv2[32];
+    const uint32_t r1 = randomGatePattern(1234, 16, lv1), r2 = randomGatePattern(1234, 16, lv2);
+    bool rOk = r1 == r2 && (r1 & 1u) && !(r1 >> 16);
+    for (int s = 0; s < 32; ++s) if (lv1[s] != lv2[s] || !(lv1[s] >= 0.5f && lv1[s] <= 1.0f)) rOk = false;
+    check(pOk && rOk, "Gate library: 30 valid patterns; musical random is repeatable, keeps the downbeat, stays in length");
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
-    testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testSampleRateInvariance();
+    testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testGateUpgrade(); testSampleRateInvariance();
     testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);

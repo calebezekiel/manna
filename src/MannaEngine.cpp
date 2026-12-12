@@ -173,11 +173,31 @@ void MannaEngine::process(float* const* io, int numChannels,
         const double el = r < a ? r : r - a, len = r < a ? a : 2.0 - a;
         return static_cast<float>(el / (lenOverDiv < len ? lenOverDiv : len)); // short (swung) cycles squeeze the shape
     };
+    float gLev[32];
+    for (int s = 0; s < 32; ++s) gLev[s] = clampf(p.gateLevel[s].load(std::memory_order_relaxed), 0.f, 1.f);
+    const float human = clampf(p.gateHumanize.load(std::memory_order_relaxed), 0.f, 1.f);
     auto gateStepAt = [&](double beat) noexcept -> int {
         const double u = beat / gStepBeats;
         double gs = std::floor(u);
         if (swingS > 0.0) { const double pr = std::floor(u * 0.5); gs = 2.0 * pr + ((u - 2.0 * pr) < 1.0 + swingS ? 0.0 : 1.0); }
         return static_cast<int>(gs - std::floor(gs / gSteps) * gSteps);
+    };
+    // Gate target for the step under `beat`: pattern bit x step volume, humanized by a hash of the
+    // absolute step number (same result for every block size and on every playback).
+    auto gateTargetAt = [&](double beat) noexcept -> float {
+        const int step = gateStepAt(beat);
+        if (!((gPattern >> step) & 1u)) return 0.0f;
+        float lv = gLev[step];
+        if (human > 0.0f) {
+            const double u = beat / gStepBeats, si = std::floor(u);
+            uint32_t hsh = static_cast<uint32_t>(static_cast<int64_t>(si)) * 2654435761u;
+            hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
+            const float r1 = static_cast<float>(hsh & 0xFFFFu) * (1.0f / 65536.0f);
+            const float r2 = static_cast<float>(hsh >> 16) * (1.0f / 65536.0f);
+            lv *= 1.0f - 0.35f * human * r1;                                   // up to -3.7 dB drift
+            if (swingS <= 0.0 && static_cast<float>(u - si) < 0.2f * human * r2) return 0.0f; // late start, up to 20% of a step
+        }
+        return lv;
     };
 
     // Band split only when the bands are treated differently. Equal depths (incl. 0 depth)
@@ -282,8 +302,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
         const float eSync = readLut(table, syncPhase((beatPos + offsetBeats) / divBeats));
         const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
-        const int step = gateStepAt(beatPos);
-        gate.reset(((gPattern >> step) & 1u) ? 1.f : 0.f);
+        gate.reset(gateTargetAt(beatPos));
         float env = eSync + trigMix * (eTrig - eSync);
         env = env + gateMix * (gate.current() - env);
         gainLow.reset(1.f - dLow * (1.f - env));
@@ -327,8 +346,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         const double beat = beatPos + i * beatInc + 1e-9;
         const float eSync = readLut(table, syncPhase((beat + offsetBeats) / divBeats));
         const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
-        const int step = gateStepAt(beat);
-        const float eGate = gate.process(((gPattern >> step) & 1u) ? 1.f : 0.f);
+        const float eGate = gate.process(gateTargetAt(beat));
         if (sinceTrigger < (int64_t(1) << 40)) ++sinceTrigger;
         if (sinceAnyHit < (int64_t(1) << 40)) ++sinceAnyHit;
 
