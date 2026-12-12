@@ -79,7 +79,15 @@ public:
             g.fillRoundedRectangle(juce::Rectangle<float>((float)w, (float)h).reduced(4.0f, 3.0f), (float)h * 0.25f);
         }
     }
-    juce::Font getComboBoxFont(juce::ComboBox& box) override { return serif((float)box.getHeight() * 0.56f); }
+    juce::Font getComboBoxFont(juce::ComboBox& box) override {
+        // shrink long names (e.g. "Covenant Listen" in the compact strip) to fit the painted box
+        const float h = (float)box.getHeight();
+        const float avail = (float)box.getWidth() - h * 1.63f;
+        float fh = h * 0.56f;
+        const float w = juce::GlyphArrangement::getStringWidth(serif(fh), box.getText());
+        if (w > avail && w > 0.0f) fh = juce::jmax(h * 0.34f, fh * avail / w);
+        return serif(fh);
+    }
     void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override {
         const int h = box.getHeight();
         const bool centred = box.getProperties()["centred"];

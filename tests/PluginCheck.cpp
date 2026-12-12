@@ -228,6 +228,12 @@ int main(int argc, char** argv) {
             check(cons != nullptr && std::abs(cons->getFixedAspectRatio() - 1280.0 / 640.0) < 1e-9, "Expanded view locks its aspect ratio");
             p->setCurrentProgram(8); // gate preset, for the gate grid screenshot
             savePng(*ed, outDir.getChildFile("ui-expanded-gate-preset.png"), 1.0f);
+            { auto* m = p->apvts.getParameter("mode"); m->setValueNotifyingHost(m->convertTo0to1(5.0f)); }
+            ed->pumpVisualsForTest();
+            savePng(*ed, outDir.getChildFile("ui-expanded-covenant.png"), 1.0f);
+            ed->setExpanded(false);
+            savePng(*ed, outDir.getChildFile("ui-compact-covenant-retina.png"), 2.0f);
+            ed->setExpanded(true);
         }
         MemoryBlock m; p->getStateInformation(m);
         auto q = makeProc(48000, 512); q->setStateInformation(m.getData(), (int)m.getSize());

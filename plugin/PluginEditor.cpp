@@ -217,8 +217,13 @@ void Scope::paint(Graphics& g) {
         g.drawText("CURVE: DRAG POINTS  -  DOUBLE-CLICK ADD / REMOVE", p.reduced(4.0f, 2.0f), Justification::bottomRight);
     }
     if (status.isNotEmpty()) {
-        g.setColour(colours::textDim); g.setFont(sans(10.0f));
-        g.drawText(status, p.reduced(4.0f, 2.0f), hover ? Justification::bottomLeft : Justification::bottomRight);
+        const auto f = sans(10.0f);
+        const float tw = jmin(p.getWidth() - 8.0f, GlyphArrangement::getStringWidth(f, status) + 12.0f);
+        auto r = Rectangle<float>(tw, 15.0f);
+        r = hover ? r.withPosition(p.getX() + 2.0f, p.getBottom() - 17.0f) : r.withPosition(p.getRight() - tw - 2.0f, p.getBottom() - 17.0f);
+        g.setColour(colours::ink.withAlpha(0.72f)); g.fillRoundedRectangle(r, 4.0f);
+        g.setColour(colours::text.withAlpha(0.85f)); g.setFont(f);
+        g.drawFittedText(status, r.reduced(6.0f, 0.0f).toNearestInt(), Justification::centred, 1, 0.8f);
     }
 }
 
@@ -423,6 +428,7 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
         cb.addItemList(items, 1); cb.getProperties().set("centred", centred); cb.setTooltip(tip);
         if (id != nullptr) cAtt.push_back(std::make_unique<CA>(proc.apvts, id, cb));
         content.addAndMakeVisible(cb); cb.setBounds(snap(r));
+        cb.addListener(this);
     };
     combo(modeBox, E::combo_mode, "mode", modeItems(), false, "MODE: Auto Sync follows the sidechain when it plays, tempo when it stops. "
           "Covenant: put a MANNA on your kick in Covenant Send and this one in Covenant Listen - no sidechain routing.");
@@ -579,8 +585,8 @@ void MannaEditor::timerCallback() {
         const int modeIdx = roundToInt(proc.apvts.getRawParameterValue("mode")->load());
         const auto& bus = proc.engine().linkBus();
         String link;
-        if (modeIdx == 5) link = bus.hasSender() ? "COVENANT: KICK LINKED" : "COVENANT: NO KICK YET - set MANNA on your kick to Covenant Send, press play";
-        else if (modeIdx == 6) link = String("COVENANT: SENDING KICKS") + (bus.hasListener() ? " - LINKED" : " - set MANNA on your bass to Covenant Listen");
+        if (modeIdx == 5) link = bus.hasSender() ? "COVENANT: KICK LINKED" : "COVENANT: no kick yet - set your kick's MANNA to Covenant Send and press play";
+        else if (modeIdx == 6) link = String("COVENANT: SENDING KICKS") + (bus.hasListener() ? " - LINKED" : " - set your bass MANNA to Covenant Listen");
         else link = proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO";
         scope.status = (busy ? String("LISTENING FOR KICKS...") : fitText) + (fitText.isNotEmpty() || busy ? "   " : "") + link;
         scope.repaint();

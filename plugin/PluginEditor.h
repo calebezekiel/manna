@@ -121,7 +121,7 @@ private:
 
 } // namespace mannaui
 
-class MannaEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class MannaEditor : public juce::AudioProcessorEditor, private juce::Timer, private juce::ComboBox::Listener {
 public:
     explicit MannaEditor(MannaProcessor&);
     ~MannaEditor() override;
@@ -133,6 +133,7 @@ public:
     void pumpVisualsForTest() { timerCallback(); }      // headless check hook
 private:
     void timerCallback() override;
+    void comboBoxChanged(juce::ComboBox* cb) override { cb->resized(); } // refit text to the painted box
     void layoutContent();
     void applyConstrainer();
     void showPresetMenu();
