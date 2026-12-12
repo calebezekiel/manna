@@ -76,7 +76,7 @@ private:
     std::atomic<float>* pXover = nullptr; std::atomic<float>* pSolo = nullptr; std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pPreDuck = nullptr; std::atomic<float>* pOffset = nullptr; std::atomic<float>* pThresh = nullptr;
     std::atomic<float>* pKickFocus = nullptr; std::atomic<float>* pGateSteps = nullptr; std::atomic<float>* pGateDiv = nullptr;
-    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr;
+    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr;
     manna::OnePoleSmoother outSmoother;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MannaProcessor)

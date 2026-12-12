@@ -33,6 +33,9 @@ MannaEngine::MannaEngine() {
 void MannaEngine::prepare(double sampleRate, int /*maxBlockSize*/, int /*numChannels*/) noexcept {
     sr = sampleRate > 1000.0 ? sampleRate : 48000.0;
     for (auto& x : xover) x.prepare(sr);
+    for (auto& x : specSplit) x.prepare(sr);
+    kickSpec.prepare(sr);
+    for (auto& gb : gBand) gb.prepare(sr, 2.0);
     detector.prepare(sr);
     gainLow.prepare(sr, 2.0);   // 2.0 ms slew (spec)
     gainHigh.prepare(sr, 2.0);
@@ -50,6 +53,9 @@ void MannaEngine::prepare(double sampleRate, int /*maxBlockSize*/, int /*numChan
 
 void MannaEngine::reset() noexcept {
     for (auto& x : xover) x.reset();
+    for (auto& x : specSplit) x.reset();
+    kickSpec.reset();
+    for (auto& gb : gBand) gb.reset(1.0f);
     detector.reset();
     gainLow.reset(1.0f); gainHigh.reset(1.0f); gate.reset(1.0f);
     beatPos = 0.0;
@@ -60,6 +66,7 @@ void MannaEngine::reset() noexcept {
     {
         const float d = p.depth.load(), dl = d * p.lowDepth.load(), dh = d * p.highDepth.load();
         splitMix = (p.soloLow.load() || std::fabs(dl - dh) > 1e-6f) ? 1.0f : 0.0f;
+        specMix = (p.spectral.load() && !p.soloLow.load() && (dl > 0.0f || dh > 0.0f)) ? 1.0f : 0.0f;
     }
     visCount = 0; visIn = visSc = visOut = 0;
     agMsIn = agMsOut = agPkIn = agPkOut = 0; agTarget = agGain = 1; sampleCounter = 0; agHoldIn = agHoldOut = 0; agWarm = 0; silentRun = 0;
@@ -79,6 +86,9 @@ bool MannaEngine::hasSubnormalState() const noexcept {
 void MannaEngine::recoverIfNonFinite() noexcept {
     // A NaN/Inf from the host must not poison recursive state forever.
     for (auto& x : xover) { if (!x.finite()) x.reset(); else x.flush(); }
+    for (auto& x : specSplit) { if (!x.finite()) x.reset(); else x.flush(); }
+    if (!kickSpec.finite()) kickSpec.reset(); else kickSpec.flush();
+    for (auto& gb : gBand) if (!std::isfinite(gb.current())) gb.reset(1.0f);
     if (!detector.finite()) detector.reset(); else detector.flush();
     if (!std::isfinite(gainLow.current())) gainLow.reset(1.0f);
     if (!std::isfinite(gainHigh.current())) gainHigh.reset(1.0f);
@@ -147,6 +157,10 @@ void MannaEngine::process(float* const* io, int numChannels,
     // = full-band path: bit-transparent, no LR4 phase rotation/peak overshoot, less CPU.
     const float splitTarget = (soloLow || std::fabs(dLow - dHigh) > 1e-6f) ? 1.0f : 0.0f;
 
+    // Spectral ducking path (crossfaded 20 ms against the normal path). 0 depth stays bit-transparent.
+    const bool specOn = p.spectral.load(std::memory_order_relaxed) && !soloLow && (dLow > 0.0f || dHigh > 0.0f);
+    const float specTarget = specOn ? 1.0f : 0.0f;
+
     const bool autoGainOn = p.autoGain.load(std::memory_order_relaxed);
     const bool useSc = (mode == Mode::Sidechain || mode == Mode::Auto);
     const bool useMidi = (mode == Mode::Midi || mode == Mode::Auto);
@@ -171,7 +185,9 @@ void MannaEngine::process(float* const* io, int numChannels,
         if (sinceTrigger < (int64_t(1) << 40)) sinceTrigger += n;
         if (sinceAnyHit < (int64_t(1) << 40)) sinceAnyHit += n;
         detector.skipSilence(n);
-        for (int c = 0; c < nch; ++c) xover[c].reset();
+        for (int c = 0; c < nch; ++c) { xover[c].reset(); specSplit[c].reset(); }
+        kickSpec.resetFilters();
+        specMix = specTarget;
         const float tm = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
                        : (mode == Mode::Auto && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
@@ -186,6 +202,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         env = env + gateMix * (gate.current() - env);
         gainLow.reset(1.f - dLow * (1.f - env));
         gainHigh.reset(soloLow ? 0.f : 1.f - dHigh * (1.f - env));
+        for (int b = 0; b < kSpecBands; ++b) gBand[b].reset(1.f - (b < 2 ? dLow : dHigh) * kickSpec.weight(b) * (1.f - env));
         if (gainOut) for (int i = 0; i < n; ++i) gainOut[i] = gainLow.current();
         if (gainHighOut) for (int i = 0; i < n; ++i) gainHighOut[i] = gainHigh.current();
         visuals.push({0.f, 0.f, 0.f, gainLow.current()});
@@ -196,12 +213,13 @@ void MannaEngine::process(float* const* io, int numChannels,
     int ti = 0;
     for (int i = 0; i < n; ++i) {
         // 1. Triggers (sample accurate)
-        bool fire = false;
+        bool fire = false, onset = false;
+        float scMono = 0.f;
         if (scActive) {
-            float s = 0.f;
-            for (int c = 0; c < nsc; ++c) s += sc[c][i];
-            s *= 1.0f / static_cast<float>(nsc);
-            if (detector.process(s)) { sinceAnyHit = 0; if (useSc) fire = true; }
+            for (int c = 0; c < nsc; ++c) scMono += sc[c][i];
+            scMono *= 1.0f / static_cast<float>(nsc);
+            const float as = std::fabs(scMono); if (as > visSc) visSc = as;
+            if (detector.process(scMono)) { onset = true; sinceAnyHit = 0; if (useSc) fire = true; }
         }
         while (ti < numTrig && trig[ti] <= i) { sinceAnyHit = 0; if (useMidi) fire = true; ++ti; }
         if (fire) sinceTrigger = 0;
@@ -238,11 +256,37 @@ void MannaEngine::process(float* const* io, int numChannels,
         // 5. Audio: full-band gain, or LR4 split with per-band gains (20 ms crossfade between)
         if (splitMix < splitTarget) { splitMix += mixStep; if (splitMix > splitTarget) splitMix = splitTarget; }
         else if (splitMix > splitTarget) { splitMix -= mixStep; if (splitMix < splitTarget) splitMix = splitTarget; }
+        if (specMix < specTarget) { specMix += mixStep; if (specMix > specTarget) specMix = specTarget; }
+        else if (specMix > specTarget) { specMix -= mixStep; if (specMix < specTarget) specMix = specTarget; }
+        const bool specRun = specMix > 0.0f;
+        float gB[kSpecBands] = {1.f, 1.f, 1.f, 1.f};
+        if (specRun)
+            for (int b = 0; b < kSpecBands; ++b) gB[b] = gBand[b].process(1.f - (b < 2 ? dLow : dHigh) * kickSpec.weight(b) * (1.f - env));
+        // spectral blend for one channel (the learner listens to the sidechain only)
+        if (specRun && scActive) kickSpec.process(scMono, onset);
+        auto specBlend = [&](int c, float x, float y) noexcept {
+            if (!specRun) return y;
+            float bands[kSpecBands];
+            specSplit[c].process(x, bands);
+            const float ys = bands[0] * gB[0] + bands[1] * gB[1] + bands[2] * gB[2] + bands[3] * gB[3];
+            return specMix >= 1.0f ? ys : y + specMix * (ys - y);
+        };
         float outPk = 0.f, xPk = 0.f, xSq = 0.f, ySq = 0.f;
-        if (splitMix <= 0.0f) {
+        if (specMix >= 1.0f && specTarget >= 1.0f) { // fully spectral: skip the normal path entirely
             for (int c = 0; c < nch; ++c) {
                 const float x = io[c][i];
-                const float y = x * gL;
+                float bands[kSpecBands];
+                specSplit[c].process(x, bands);
+                const float y = bands[0] * gB[0] + bands[1] * gB[1] + bands[2] * gB[2] + bands[3] * gB[3];
+                io[c][i] = y;
+                xSq += x * x; ySq += y * y;
+                const float ax = std::fabs(x); if (ax > xPk) xPk = ax;
+                const float ay = std::fabs(y); if (ay > outPk) outPk = ay;
+            }
+        } else if (splitMix <= 0.0f) {
+            for (int c = 0; c < nch; ++c) {
+                const float x = io[c][i];
+                const float y = specBlend(c, x, x * gL);
                 io[c][i] = y;
                 xSq += x * x; ySq += y * y;
                 const float ax = std::fabs(x); if (ax > xPk) xPk = ax;
@@ -254,13 +298,20 @@ void MannaEngine::process(float* const* io, int numChannels,
                 float lo, hi;
                 xover[c].process(x, lo, hi);
                 const float split = lo * gL + hi * gH;
-                const float y = (splitMix >= 1.0f) ? split : x * gL + splitMix * (split - x * gL);
+                const float y = specBlend(c, x, (splitMix >= 1.0f) ? split : x * gL + splitMix * (split - x * gL));
                 io[c][i] = y;
                 xSq += x * x; ySq += y * y;
                 const float ax = std::fabs(x); if (ax > xPk) xPk = ax;
                 const float ay = std::fabs(y); if (ay > outPk) outPk = ay;
             }
             if (splitMix <= 0.0f) for (int c = 0; c < nch; ++c) xover[c].reset(); // restart clean next time
+        }
+
+        if (specRun) specPrimed = true;
+        else if (specPrimed) { // left the spectral path: restart it clean next time
+            for (int c = 0; c < nch; ++c) specSplit[c].reset();
+            for (auto& gb : gBand) gb.reset(1.0f);
+            specPrimed = false;
         }
 
         // 5b. Auto gain (headroom): loudness match capped by peak, slow glide, -3..+6 dB.
@@ -289,9 +340,10 @@ void MannaEngine::process(float* const* io, int numChannels,
 
         // 6. Downsampled visual frames (lock-free, drop if GUI is slow)
         visOut = outPk > visOut ? outPk : visOut;
+        visIn = xPk > visIn ? xPk : visIn;
         if (++visCount >= 64) {
-            visuals.push({inPeak, scPeak, visOut, gL});
-            visCount = 0; visOut = 0.f;
+            visuals.push({visIn, visSc, visOut, gL});
+            visCount = 0; visOut = visIn = visSc = 0.f;
         }
     }
     beatPos += n * beatInc;

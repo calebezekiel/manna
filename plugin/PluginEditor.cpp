@@ -106,6 +106,18 @@ void LedToggle::paintButton(Graphics& g, bool over, bool down) {
     drawLedBar(g, c, 18.0f, 5.2f, getToggleState());
 }
 
+void PillToggle::paintButton(Graphics& g, bool over, bool) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    const bool on = getToggleState();
+    g.setColour(colours::ink.withAlpha(over ? 0.92f : 0.78f)); g.fillRoundedRectangle(r, r.getHeight() * 0.5f);
+    g.setColour(on ? colours::goldHi : colours::goldDeep.brighter(over ? 0.5f : 0.2f)); g.drawRoundedRectangle(r, r.getHeight() * 0.5f, 1.0f);
+    const auto c = Point<float>(r.getX() + r.getHeight() * 0.62f, r.getCentreY());
+    if (on) { g.setColour(colours::blueGlow.withAlpha(0.35f)); g.fillEllipse(Rectangle<float>(9.0f, 9.0f).withCentre(c)); }
+    g.setColour(on ? Colour(0xffbff3ff) : Colour(0xff1f3850)); g.fillEllipse(Rectangle<float>(4.6f, 4.6f).withCentre(c));
+    g.setColour(on ? colours::goldHi : colours::textDim); g.setFont(sans(r.getHeight() * 0.52f, 0.06f));
+    g.drawText(getButtonText(), r.withTrimmedLeft(r.getHeight() * 1.05f).withTrimmedRight(r.getHeight() * 0.35f), Justification::centred, false);
+}
+
 void ArtButton::paintButton(Graphics& g, bool over, bool down) {
     auto b = getLocalBounds().toFloat();
     switch (kind) {
@@ -389,6 +401,11 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     toggle(kickFocus, E::tog_kickfocus, E::led_kickfocus, "kickfocus", "KICK FOCUS: the trigger listens only to the kick's low end.");
     toggle(autoGain, E::tog_autogain, E::led_autogain, "autogain", "AUTO GAIN: keeps level consistent, never louder than the dry peak.");
 
+    spectral.setButtonText("SPECTRAL");
+    spectral.setTooltip("SPECTRAL DUCK: dips only the frequencies your kick uses (learned from the sidechain), so the bass keeps its body.");
+    bAtt.push_back(std::make_unique<BA>(proc.apvts, "spectral", spectral));
+    content.addAndMakeVisible(spectral); spectral.setBounds(380, 78, 66, 18);
+
     auto button = [this](ArtButton& b, Rectangle<float> r, ArtButton::Kind kind, const char* tip, std::function<void()> fn) {
         b.kind = kind; b.setTooltip(tip); b.onClick = std::move(fn);
         content.addAndMakeVisible(b); b.setBounds(snap(r));
@@ -466,7 +483,7 @@ void MannaEditor::resized() {
 
 void MannaEditor::layoutContent() {
     Component* expOnly[] = {&scope, &gate, &depth, &low, &high, &xover, &length, &offset, &thresh, &gateAtk, &gateRel, &output, &soloLow, &preDuck,
-                            &kickFocus, &autoGain, &autoFit, &presetsBtn, &saveBtn, &loadBtn, &viewBtnExp, &presetBox, &gateDivBox, &modeBox,
+                            &kickFocus, &autoGain, &spectral, &autoFit, &presetsBtn, &saveBtn, &loadBtn, &viewBtnExp, &presetBox, &gateDivBox, &modeBox,
                             &divisionBox, &meterIn, &meterOut, &outValue};
     Component* cmpOnly[] = {&cDepth, &cLow, &cHigh, &cModeBox, &cDivisionBox, &cAutoFit, &viewBtnCmp};
     for (auto* c : expOnly) c->setVisible(expanded);

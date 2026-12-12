@@ -34,6 +34,7 @@
 #include "Smoother.h"
 #include "SpscFifo.h"
 #include "TriggerDetector.h"
+#include "Spectral.h"
 
 namespace manna {
 
@@ -73,6 +74,8 @@ struct EngineParams {
     // Headroom (316 rule): slow auto gain that keeps level consistent with the dry
     // input but never lets the long-term output peak exceed the dry peak.
     std::atomic<bool>  autoGain{true};
+    // Spectral ducking: duck each of 4 bands by how much of it the kick owns (learned from the sidechain).
+    std::atomic<bool>  spectral{false};
 };
 
 struct VisualFrame { float inPeak, scPeak, outPeak, gainLow; }; // one per 64 samples
@@ -103,6 +106,8 @@ public:
     void setCpuDenormalGuard(bool on) noexcept { cpuDenormalGuard = on; }
     bool hasSubnormalState() const noexcept;
     float preDuckMsInUse() const noexcept { return lastPreDuckMs; }
+    float spectralWeight(int band) const noexcept { return kickSpec.weight(band); }
+    int spectralHits() const noexcept { return kickSpec.hitsLearned(); }
 
 private:
     void recoverIfNonFinite() noexcept;
@@ -112,6 +117,11 @@ private:
     LR4Crossover xover[kMaxChannels];
     TriggerDetector detector;
     OnePoleSmoother gainLow, gainHigh;
+    SpectralSplit specSplit[kMaxChannels];
+    KickSpectrum kickSpec;
+    OnePoleSmoother gBand[kSpecBands];
+    float specMix = 0.0f;
+    bool specPrimed = false;
     AttackReleaseSmoother gate;
     SpscFifo<VisualFrame, 1024> visuals;
 

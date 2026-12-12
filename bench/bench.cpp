@@ -7,9 +7,9 @@
 #include "../src/Presets.h"
 using namespace manna;
 
-static double bench(const char* name, Mode mode, bool silentIn, bool withSc) {
+static double bench(const char* name, Mode mode, bool silentIn, bool withSc, bool spectral = false) {
     const double fs = 48000; const int B = 256; const size_t N = (size_t)(fs * 60);
-    MannaEngine e; e.prepare(fs, B, 2); applyPreset(e, 1); e.params().mode = (int)mode; e.reset();
+    MannaEngine e; e.prepare(fs, B, 2); applyPreset(e, 1); e.params().mode = (int)mode; e.params().spectral = spectral; e.reset();
     std::vector<float> l(N), r(N), sc(N);
     for (size_t i = 0; i < N; ++i) {
         float v = silentIn ? 0.f : 0.4f * std::sin(6.2831853f * 55.f * i / 48000.f) + 0.1f * std::sin(6.2831853f * 3000.f * i / 48000.f);
@@ -30,6 +30,7 @@ static double bench(const char* name, Mode mode, bool silentIn, bool withSc) {
 int main() {
     std::printf("MANNA CPU benchmark (stereo, 48 kHz, 256 blocks, 60 s audio)\n");
     bench("Active: AUTO + sidechain kicks", Mode::Auto, false, true);
+    bench("Active: AUTO + sidechain + SPECTRAL", Mode::Auto, false, true, true);
     bench("Active: Sync (no sidechain)", Mode::Sync, false, false);
     bench("Active: Gate", Mode::Gate, false, false);
     bench("Input silent, sidechain kicks (analysis only)", Mode::Auto, true, true);

@@ -486,11 +486,94 @@ static void testConcurrency() {
     check(allFinite(o.l) && gmax <= 1.f && gmin >= 0.f, "Concurrency: UI thread swapping presets/curves during playback -> valid output");
 }
 
+static void testSpectral() {
+    const double fs = 48000, bpm = 120;
+    // 1. The 4-band split sums to a flat-magnitude allpass
+    {
+        double worst = 0;
+        for (double hz : {30.0, 80.0, 140.0, 200.0, 600.0, 2500.0, 8000.0}) {
+            SpectralSplit sp; sp.prepare(fs);
+            auto x = sine(fs, hz, 1.0, 0.5f); std::vector<float> y(x.size());
+            for (size_t i = 0; i < x.size(); ++i) { float b[kSpecBands]; sp.process(x[i], b); y[i] = b[0] + b[1] + b[2] + b[3]; }
+            worst = std::max(worst, std::fabs(db(rms(y, 24000) / rms(x, 24000))));
+        }
+        check(worst < 0.02, "Spectral: 4 bands sum flat (30 Hz..8 kHz)", fmt("worst %.4f dB", worst));
+    }
+    auto times = beatTimes(bpm, 8.0, 0.0);
+    auto k = kicks(fs, 8.0, times);
+    auto setup = [&](MannaEngine& e, bool spectral, Mode m) {
+        e.prepare(fs, 512, 2); e.setCurve(sharpCurve());
+        auto& p = e.params(); p.mode = (int)m; p.autoPreDuck = false; p.lengthMs = 200; p.autoGain = false;
+        p.depth = 1.0f; p.lowDepth = 1.0f; p.highDepth = 1.0f; p.spectral = spectral; e.reset();
+    };
+    auto duckDb = [&](const RunOut& o, const std::vector<float>& x) { // mean reduction 5..25 ms after kicks 5+
+        double sum = 0; int n = 0;
+        for (size_t j = 4; j < times.size(); ++j) {
+            size_t a = (size_t)((times[j] + 0.005) * fs), b = (size_t)((times[j] + 0.025) * fs);
+            double so = 0, si = 0; for (size_t i = a; i < b; ++i) { so += double(o.l[i]) * o.l[i]; si += double(x[i]) * x[i]; }
+            sum += db(std::sqrt(so / (si + 1e-30))); ++n;
+        }
+        return sum / std::max(1, n);
+    };
+    auto sub = sine(fs, 50, 8.0, 0.5f), mid = sine(fs, 1000, 8.0, 0.5f);
+    MannaEngine e;
+    setup(e, true, Mode::Sidechain); auto oSub = run(e, fs, sub, &k, 256, bpm); const double rSub = duckDb(oSub, sub);
+    setup(e, true, Mode::Sidechain); auto oMid = run(e, fs, mid, &k, 256, bpm); const double rMid = duckDb(oMid, mid);
+    check(rSub < -11.0 && rMid > -3.0, "Spectral: kick band ducks >= 11 dB, mids <= 3 dB",
+          fmt("50 Hz %.1f dB, 1 kHz %.1f dB", rSub, rMid));
+    setup(e, false, Mode::Sidechain); auto oMidOff = run(e, fs, mid, &k, 256, bpm); const double rMidOff = duckDb(oMidOff, mid);
+    check(rMidOff < -15.0, "Spectral off: full-band duck (control)", fmt("1 kHz %.1f dB", rMidOff));
+    check(e.spectralHits() == 0, "Spectral off: learner idle (no CPU)", fmt("%.0f hits", e.spectralHits()));
+    {
+        MannaEngine f; setup(f, true, Mode::Sidechain);
+        auto both = sub; for (size_t i = 0; i < both.size(); ++i) both[i] = 0.5f * (sub[i] + mid[i]);
+        run(f, fs, both, &k, 256, bpm);
+        check(f.spectralHits() >= 10 && f.spectralWeight(0) > 0.9f && f.spectralWeight(2) < 0.3f, "Spectral: learns the kick's bands from the sidechain",
+              fmt("hits %.0f, w(sub) %.2f, w(mids) %.2f", f.spectralHits(), f.spectralWeight(0), f.spectralWeight(2)));
+    }
+    // 2. No sidechain: kick-shaped default (sub ducks, bass body ducks less)
+    auto body = sine(fs, 140, 8.0, 0.5f);
+    setup(e, true, Mode::Sync); auto sSub = run(e, fs, sub, nullptr, 256, bpm); const double dSub = duckDb(sSub, sub);
+    setup(e, true, Mode::Sync); auto sBody = run(e, fs, body, nullptr, 256, bpm); const double dBody = duckDb(sBody, body);
+    check(dSub < dBody - 6.0, "Spectral (no sidechain): bass body keeps more than the sub", fmt("sub %.1f dB, body %.1f dB", dSub, dBody));
+    // 3. Block-size invariance + finite
+    {
+        auto x = sine(fs, 70, 4.0, 0.5f); auto kk = kicks(fs, 4.0, beatTimes(bpm, 4.0, 0.37));
+        setup(e, true, Mode::Auto); auto ref = run(e, fs, x, &kk, 4096, bpm);
+        double worst = 0;
+        for (int b : {1, 64, 333}) { setup(e, true, Mode::Auto); auto o = run(e, fs, x, &kk, b, bpm); for (size_t i = 0; i < o.l.size(); ++i) worst = std::max(worst, (double)std::fabs(o.l[i] - ref.l[i])); }
+        check(worst < 1e-5 && allFinite(ref.l), "Spectral: block-size invariant and finite", fmt("max diff %.2e", worst));
+    }
+    // 4. Toggling spectral on/off while playing is click-free
+    {
+        setup(e, false, Mode::Sync);
+        auto x = sine(fs, 50, 4.0, 0.5f);
+        auto o = run(e, fs, x, nullptr, 256, bpm, nullptr, [](MannaEngine& en, size_t pos, std::mt19937&) { en.params().spectral = ((pos / 12000) % 2) == 1; });
+        check(maxStep(o.l) < 0.01f && allFinite(o.l), "Spectral: on/off switching is click-free", fmt("max step %.4f", maxStep(o.l)));
+    }
+    // 5. Zero depth stays bit-transparent with spectral on; no allocations
+    {
+        setup(e, true, Mode::Sidechain); e.params().depth = 0.0f; e.reset();
+        auto x = sine(fs, 90, 1.0, 0.5f); auto o = run(e, fs, x, &k, 512, bpm);
+        bool same = true; for (size_t i = 0; i < x.size(); ++i) if (o.l[i] != x[i]) { same = false; break; }
+        check(same, "Spectral: 0 depth is bit-transparent");
+        setup(e, true, Mode::Sidechain);
+        std::vector<float> l(x), r(x); TransportInfo tr; tr.hasTempo = true; tr.playing = true; tr.bpm = bpm;
+        gAllocs = 0; gTrack = true;
+        for (size_t pos = 0; pos + 512 <= x.size(); pos += 512) {
+            float* io[2] = {l.data() + pos, r.data() + pos}; const float* scp[2] = {k.data() + pos, k.data() + pos};
+            tr.ppqAtBlockStart = pos * bpm / 60.0 / fs; e.process(io, 2, scp, 2, 512, tr);
+        }
+        gTrack = false;
+        check(gAllocs.load() == 0, "Spectral: zero allocations in process", fmt("%.0f allocs", (double)gAllocs.load()));
+    }
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
     testAutoFit(); testGate(); testBlockSizeInvariance(); testSampleRateInvariance();
-    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain();
+    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

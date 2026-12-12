@@ -36,6 +36,7 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gaterel", 1}, "Gate Release", NormalisableRange<float>(0.f, 300.f, 0.1f, 0.5f), 10.f,
           AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v, int) { return String(v, v < 10.f ? 1 : 0) + " ms"; })));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"autogain", 1}, "Auto Gain", true));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"spectral", 1}, "Spectral Duck", false));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"output", 1}, "Output", NormalisableRange<float>(-24.f, 12.f, 0.1f), 0.f,
           AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v, int) { return (v > 0.04f ? "+" : "") + String(v, 1) + " dB"; })));
     return l;
@@ -52,7 +53,7 @@ MannaProcessor::MannaProcessor()
     pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
     pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
     pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
-    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral");
     const auto& d = manna::factoryPreset(1);
     curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
     curveTension = d.curve.tension;
@@ -105,6 +106,7 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     p.gateAttackMs.store(pGateAtk->load(), std::memory_order_relaxed);
     p.gateReleaseMs.store(pGateRel->load(), std::memory_order_relaxed);
     p.autoGain.store(pAutoGain->load() > 0.5f, std::memory_order_relaxed);
+    p.spectral.store(pSpectral->load() > 0.5f, std::memory_order_relaxed);
 
     // Host transport
     manna::TransportInfo tr;

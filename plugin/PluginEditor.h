@@ -51,6 +51,12 @@ public:
     void paintButton(juce::Graphics&, bool over, bool down) override;
 };
 
+// Small live-drawn pill switch (for controls the painted art has no button for).
+class PillToggle : public juce::ToggleButton {
+public:
+    void paintButton(juce::Graphics&, bool over, bool down) override;
+};
+
 // Momentary button over painted art (SAVE, LOAD, PRESETS, AUTO-FIT, view switch).
 class ArtButton : public juce::Button {
 public:
@@ -153,6 +159,7 @@ private:
     mannaui::ArtKnob depth, low, high, xover, length, offset, thresh, gateAtk, gateRel, output;
     std::vector<std::unique_ptr<mannaui::ValueText>> pills;
     mannaui::LedToggle soloLow, preDuck, kickFocus, autoGain;
+    mannaui::PillToggle spectral;
     mannaui::ArtButton autoFit, presetsBtn, saveBtn, loadBtn, viewBtnExp;
     juce::ComboBox presetBox, gateDivBox, modeBox, divisionBox;
     mannaui::Meter meterIn, meterOut;
