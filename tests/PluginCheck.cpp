@@ -197,6 +197,8 @@ int main(int argc, char** argv) {
         }
         const float duckDb = Decibels::gainToDecibels((float)(inDuck / jmax(1e-9, between)));
         check(duckDb < -10.0f, "COVENANT: bass ducks on every kick with no sidechain routing", String(duckDb, 1) + " dB at the kicks vs between");
+        setMode(*lis, 7); lis->prepareToPlay(fs, B);
+        check(lis->getLatencySamples() == 0, "COVENANT Live: reports zero latency (for live looping)", String(lis->getLatencySamples()) + " samples");
         snd->setPlayHead(nullptr); lis->setPlayHead(nullptr);
     }
 

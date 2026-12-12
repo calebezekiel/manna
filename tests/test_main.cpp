@@ -794,11 +794,71 @@ static void testCutOuts() {
     check(okG, "Groove learning: finds the drum hits on the right 1/16 steps", fmt("steps 0/6/8/14 counts %.0f/%.0f/%.0f", h[0], h[6], h[8]));
 }
 
+static std::vector<double> livePattern(double sec) { // 2-bar loop @120: bar A on the beats, bar B adds the "and" of 3
+    std::vector<double> t;
+    for (int bar = 0; bar * 2.0 < sec; ++bar) {
+        for (double b : {0.0, 1.0, 2.0, 3.0}) t.push_back(bar * 2.0 + b * 0.5);
+        if (bar & 1) t.push_back(bar * 2.0 + 2.5 * 0.5);
+    }
+    std::vector<double> o; for (double x : t) if (x < sec - 0.05) o.push_back(x);
+    return o;
+}
+static LinkRun runLive(int block, bool listenerFirst, double sec, double loopAt = -1.0) {
+    const double fs = 48000, bpm = 120;
+    auto busA = std::make_unique<LinkBus>(); LinkBus* bus = busA.get();
+    MannaEngine snd, lis;
+    for (MannaEngine* e : {&snd, &lis}) { e->setLinkBus(bus); e->prepare(fs, 1024, 2); e->setCurve(sharpCurve()); e->params().autoPreDuck = false; e->params().lengthMs = 200; e->params().autoGain = false; }
+    snd.params().mode = (int)Mode::LinkSend; lis.params().mode = (int)Mode::LinkLive;
+    snd.reset(); lis.reset();
+    std::vector<double> times = livePattern(loopAt > 0 ? loopAt : sec);
+    if (loopAt > 0) { auto rep = times; for (double x : rep) if (x + loopAt < sec - 0.05) times.push_back(x + loopAt); }
+    auto k = kicks(fs, sec, times); auto x = sine(fs, 50, sec, 0.5f);
+    LinkRun o; o.kickOut = k; o.bassOut = x; o.gL.assign(x.size(), 0.f);
+    std::vector<float> kr(k), xr(x);
+    for (size_t pos = 0; pos < x.size(); pos += block) {
+        const int n = (int)std::min<size_t>(block, x.size() - pos);
+        double ppq = pos * bpm / 60.0 / fs;
+        if (loopAt > 0 && pos / fs >= loopAt) ppq -= loopAt * bpm / 60.0;
+        TransportInfo tr; tr.hasTempo = true; tr.playing = true; tr.bpm = bpm; tr.ppqAtBlockStart = ppq;
+        float* kio[2] = {o.kickOut.data() + pos, kr.data() + pos};
+        float* bio[2] = {o.bassOut.data() + pos, xr.data() + pos};
+        auto doSend = [&] { snd.process(kio, 2, nullptr, 0, n, tr); };
+        auto doListen = [&] { lis.process(bio, 2, nullptr, 0, n, tr, nullptr, 0, o.gL.data() + pos); };
+        if (listenerFirst) { doListen(); doSend(); } else { doSend(); doListen(); }
+    }
+    o.hits = lis.linkHitsReceived(); o.latency = lis.linkPredictedFires(); // latency field reused: predicted fire count
+    return o;
+}
+static void testLive() {
+    const double fs = 48000;
+    MannaEngine probe; probe.prepare(fs, 512, 2); probe.params().mode = (int)Mode::LinkLive;
+    for (bool lf : {false, true}) for (int block : {64, 512}) {
+        auto o = runLive(block, lf, 10.0);
+        int onTime = 0, total = 0, early = 0; float worst = 0;
+        for (double t : livePattern(10.0)) {
+            if (t < 4.5) continue;
+            const size_t at = (size_t)std::llround(t * fs);
+            ++total; const float g = o.gL[at + 144]; // 3 ms in (detector timing + 2 ms smoother) worst = std::max(worst, g);
+            if (g < 0.3f) ++onTime;
+            if (o.gL[at - 1440] < 0.3f) ++early; // 30 ms before a kick nothing should be ducking
+        }
+        check(onTime == total && early == 0 && o.latency > 0,
+              ("Covenant Live: zero latency, every kick ducked on time from bar 3 (2-bar pattern), block " + std::to_string(block) + (lf ? ", listener first" : ", sender first")).c_str(),
+              fmt("%.0f/%.0f on time, worst gain at kick %.3f", onTime, total, worst));
+    }
+    auto o = runLive(512, false, 3.0);
+    const size_t k0 = (size_t)std::llround(0.5 * fs);
+    check(o.gL[k0 + 512 + 96] < 0.3f, "Covenant Live: a kick nobody predicted (new pattern) still ducks within one block", fmt("gain %.3f", o.gL[k0 + 512 + 96]));
+    auto lp = runLive(512, false, 12.0, 8.0); int ok = 0, tot = 0;
+    for (double t : livePattern(4.0)) { if (t > 0.3 && t < 3.9) { ++tot; if (lp.gL[(size_t)std::llround((t + 8.0) * fs) + 96] < 0.3f) ++ok; } }
+    check(ok == tot && allFinite(lp.gL), "Covenant Live: keeps predicting through a loop jump", fmt("%.0f/%.0f on time after the loop", ok, tot));
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
     testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testGateUpgrade(); testCutOuts(); testSampleRateInvariance();
-    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink();
+    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink(); testLive();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

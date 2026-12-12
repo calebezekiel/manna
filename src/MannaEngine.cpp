@@ -230,7 +230,7 @@ void MannaEngine::process(float* const* io, int numChannels,
     const bool useSc = (mode == Mode::Sidechain || mode == Mode::Auto);
     const bool useMidi = (mode == Mode::Midi || mode == Mode::Auto);
     const float gateTarget = (mode == Mode::Gate) ? 1.0f : 0.0f;
-    const bool listen = mode == Mode::LinkListen, send = mode == Mode::LinkSend;
+    const bool listen = mode == Mode::LinkListen, send = mode == Mode::LinkSend, live = mode == Mode::LinkLive;
 
     // ---- COVENANT send: pass audio untouched, publish the kicks this track plays ----
     if (send) {
@@ -254,6 +254,69 @@ void MannaEngine::process(float* const* io, int numChannels,
 
     // ---- COVENANT listen: collect hits, schedule them on the delayed timeline ----
     int linkIdx[32]; int linkLate[32]; int numLink = 0;
+    if (live) {
+        // ---- COVENANT live: zero latency. Learn the kick's positions per bar, fire predicted hits on
+        // time; a hit nobody predicted (new pattern) still ducks, one block late.
+        bus->listenerAlive();
+        const double now = LinkBus::nowSec();
+        if (!wasLive) {
+            const uint64_t e = bus->end(); linkNext = e > LinkBus::kSize ? e - LinkBus::kSize : 0; linkSince = now - 0.25;
+            liveRing[0] = liveRing[1] = liveBuild = BarHits{}; liveBuildBar = INT64_MIN; pendCount = 0; wasLive = true;
+        }
+        const int64_t curBar = static_cast<int64_t>(std::floor(beatPos * 0.25));
+        if (tr.playing && liveBuildBar != INT64_MIN && curBar != liveBuildBar) { // bar finished (or loop jump): commit it
+            liveBuild.valid = true; liveRing[liveBuildBar & 1] = liveBuild; liveBuild = BarHits{};
+        }
+        if (tr.playing) liveBuildBar = curBar;
+        const double tol = 0.04 / secPerBeat; // 40 ms
+        auto addHit = [&](BarHits& b, float off) noexcept {
+            for (int k = 0; k < b.count; ++k) if (std::fabs(b.off[k] - off) < 0.06f) return;
+            if (b.count < 16) b.off[b.count++] = off;
+        };
+        const uint64_t endIdx = bus->end();
+        uint64_t idx = endIdx > LinkBus::kSize && linkNext < endIdx - LinkBus::kSize ? endIdx - LinkBus::kSize : linkNext;
+        for (; idx < endIdx; ++idx) {
+            LinkHit h;
+            if (!bus->read(idx, h) || now - h.wallSec > 2.0 || h.wallSec < linkSince) continue;
+            ++linkHits;
+            if (tr.playing) {
+                const int64_t hb = static_cast<int64_t>(std::floor(h.ppq * 0.25));
+                const float off = static_cast<float>(h.ppq - 4.0 * static_cast<double>(hb));
+                if (hb == liveBuildBar) addHit(liveBuild, off);
+                else if (hb == liveBuildBar - 1 && liveRing[hb & 1].valid) addHit(liveRing[hb & 1], off); // arrived just after the bar line
+            }
+            bool predicted = false;
+            for (double pp : livePred) if (std::fabs(pp - h.ppq) < tol) predicted = true;
+            if (!predicted && pendCount < 32) pendPpq[pendCount++] = h.ppq; // fallback: duck now
+        }
+        linkNext = endIdx;
+        const double preSamples = preMs * 0.001 * sr;
+        // fallback hits fire immediately (they are already late)
+        for (int k = 0; k < pendCount && numLink < 32; ++k) {
+            const double lateS = tr.playing ? (beatPos - pendPpq[k]) / beatInc + preSamples : 0.0;
+            if (lateS < 0.5 * sr) { linkIdx[numLink] = 0; linkLate[numLink] = lateS > 0.0 ? static_cast<int>(lateS) : 0; ++numLink; }
+        }
+        pendCount = 0;
+        if (tr.playing && bus->hasSender()) {
+            const double blockEnd = beatPos + n * beatInc, preBeats = preSamples * beatInc;
+            for (int64_t b = curBar; b <= curBar + 1; ++b) {
+                const BarHits& src = liveRing[b & 1].valid ? liveRing[b & 1] : liveRing[(b + 1) & 1];
+                if (!src.valid) continue;
+                for (int k = 0; k < src.count && numLink < 32; ++k) {
+                    const double hp = 4.0 * static_cast<double>(b) + src.off[k];
+                    const double t = hp - preBeats;
+                    if (t >= beatPos && t < blockEnd) {
+                        const double fr = std::floor((t - beatPos) / beatInc + 0.5);
+                        const int at = fr < 0.0 ? 0 : (fr >= n ? n - 1 : static_cast<int>(fr));
+                        linkIdx[numLink] = at; linkLate[numLink] = 0; ++numLink; ++livePredicted;
+                        livePred[livePredPos] = hp; livePredPos = (livePredPos + 1) & 7;
+                    }
+                }
+            }
+        }
+        for (int a = 1; a < numLink; ++a)
+            for (int b = a; b > 0 && linkIdx[b] < linkIdx[b - 1]; --b) { std::swap(linkIdx[b], linkIdx[b - 1]); std::swap(linkLate[b], linkLate[b - 1]); }
+    } else if (wasLive) wasLive = false;
     if (listen) {
         bus->listenerAlive();
         const double now = LinkBus::nowSec();
@@ -316,7 +379,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         kickSpec.resetFilters();
         specMix = specTarget;
         const float tm = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
-                       : ((mode == Mode::Auto || mode == Mode::LinkListen) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+                       : ((mode == Mode::Auto || mode == Mode::LinkListen || mode == Mode::LinkLive) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
         const float eSync = readLut(table, syncPhase((beatPos + offsetBeats) / divBeats));
         const float eTrig = readLut(table, static_cast<float>(sinceTrigger) * invLenSamples);
@@ -382,7 +445,7 @@ void MannaEngine::process(float* const* io, int numChannels,
 
         // 3. Source selection with click-free crossfades (AUTO = seamless switch)
         const float tmTarget = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
-                             : ((mode == Mode::Auto || mode == Mode::LinkListen) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+                             : ((mode == Mode::Auto || mode == Mode::LinkListen || mode == Mode::LinkLive) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         if (trigMix < tmTarget) { trigMix += mixStep; if (trigMix > tmTarget) trigMix = tmTarget; }
         else if (trigMix > tmTarget) { trigMix -= mixStep; if (trigMix < tmTarget) trigMix = tmTarget; }
         if (gateMix < gateTarget) { gateMix += mixStep; if (gateMix > gateTarget) gateMix = gateTarget; }

@@ -34,7 +34,7 @@ Rectangle<int> knobBounds(const mannaart::Knob& k) {
     const float R = k.arcR + jmax(4.0f, (k.arcR - k.rimR) * 0.9f);
     return snap(Rectangle<float>(k.cx - R, k.cy - R, 2 * R, 2 * R));
 }
-const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate", "Covenant Listen", "Covenant Send"}; return a; }
+const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate", "Covenant Listen", "Covenant Send", "Covenant Live"}; return a; }
 float levelNorm(float peak) { // -48..0 dBFS -> 0..1
     const float db = 20.0f * std::log10(jmax(1.0e-5f, peak));
     return jlimit(0.0f, 1.0f, (db + 48.0f) / 48.0f);
@@ -512,7 +512,7 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
         cb.addListener(this);
     };
     combo(modeBox, E::combo_mode, "mode", modeItems(), false, "MODE: Auto Sync follows the sidechain when it plays, tempo when it stops. "
-          "Covenant: put a MANNA on your kick in Covenant Send and this one in Covenant Listen - no sidechain routing.");
+          "Covenant: put a MANNA on your kick in Covenant Send and this one in Covenant Listen - no sidechain routing. Covenant Live: same, with zero latency for live looping (predicts the kick from the last bars).");
     combo(divisionBox, E::combo_division, "division", divisionNames(), false, "DIVISION of the tempo-synced pump");
     modeBox.onChange = [this] { gate.repaint(); };
     combo(gateDivBox, E::combo_gatediv, "gatediv", divisionNames(), false, "GATE DIVISION: length of each gate step");
@@ -716,6 +716,7 @@ void MannaEditor::timerCallback() {
         const auto& bus = proc.engine().linkBus();
         String link;
         if (modeIdx == 5) link = bus.hasSender() ? "COVENANT: KICK LINKED" : "COVENANT: no kick yet - set your kick's MANNA to Covenant Send and press play";
+        else if (modeIdx == 7) link = bus.hasSender() ? "COVENANT LIVE: ZERO LATENCY - PREDICTING YOUR KICK" : "COVENANT LIVE: no kick yet - set your kick's MANNA to Covenant Send";
         else if (modeIdx == 6) link = String("COVENANT: SENDING KICKS") + (bus.hasListener() ? " - LINKED" : " - set your bass MANNA to Covenant Listen");
         else link = proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO";
         if (proc.grooveBusy()) link = "LEARNING GROOVE (2 BARS)...";

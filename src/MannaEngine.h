@@ -37,6 +37,7 @@
 #include "Spectral.h"
 #include "LinkBus.h"
 #include <vector>
+#include <climits>
 
 namespace manna {
 
@@ -44,7 +45,8 @@ constexpr int kMaxChannels = 8;
 
 // LinkListen: ducks to kicks published over the COVENANT link (no routing; adds linkLatencySamples()).
 // LinkSend: passes audio untouched and publishes the kicks it hears to the link.
-enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4, LinkListen = 5, LinkSend = 6 };
+// LinkLive: zero latency; predicts the kick from the last bars it heard over the link (for live looping).
+enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4, LinkListen = 5, LinkSend = 6, LinkLive = 7 };
 // Appended values only (saved states store the index).
 enum class Division : int { Quarter = 0, Eighth, Sixteenth, DottedEighth, Half, Bar, ThirtySecond,
                             QuarterTriplet, EighthTriplet, SixteenthTriplet, TwoBars };
@@ -131,6 +133,7 @@ public:
     void setLinkBus(LinkBus* b) noexcept { bus = b ? b : &LinkBus::shared(); } // tests use a private bus
     LinkBus& linkBus() const noexcept { return *bus; }
     int linkHitsReceived() const noexcept { return linkHits; }
+    int linkPredictedFires() const noexcept { return livePredicted; }
     // Groove learning (message thread arms, audio thread counts sidechain onsets per 1/16 of the bar).
     void startGrooveLearn(int bars) noexcept;
     bool grooveBusy() const noexcept { return grooveArmed.load(std::memory_order_acquire); }
@@ -147,6 +150,8 @@ private:
     OnePoleSmoother gainLow, gainHigh, cutSm;
     std::atomic<uint32_t> grooveHist[16] = {};
     std::atomic<bool> grooveArmed{false}, grooveDone{false};
+    struct BarHits { float off[16]; int count = 0; bool valid = false; };
+    BarHits liveRing[2], liveBuild; int64_t liveBuildBar = INT64_MIN; double livePred[8] = {}; int livePredPos = 0; int livePredicted = 0; bool wasLive = false;
     int grooveTarget = 2, grooveBarsSeen = -1; int64_t grooveLastBar = 0; bool lastCut = false;
     SpectralSplit specSplit[kMaxChannels];
     KickSpectrum kickSpec;
