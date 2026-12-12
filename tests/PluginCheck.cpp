@@ -107,6 +107,15 @@ int main(int argc, char** argv) {
             if (first >= 0) std::printf("  block %d first differs at sample %d\n", b, first);
         }
         check(worst == 0.0f, "Plugin block-size invariance (1, 32, 333, 1024 vs 2048)", "max diff " + String(worst));
+
+        // Output knob: -6 dB is -6 dB, and stays block-size invariant
+        auto outRender = [&](int b) { auto p = makeProc(48000, b); p->setCurrentProgram(0);
+            auto* o = p->apvts.getParameter("output"); o->setValueNotifyingHost(o->convertTo0to1(-6.0f)); return render(*p, sig, b); };
+        auto o2048 = outRender(2048); float worstOut = 0;
+        for (int b : {1, 333}) { auto o = outRender(b); for (int i = 0; i < o.getNumSamples(); ++i) worstOut = jmax(worstOut, std::abs(o.getSample(0, i) - o2048.getSample(0, i))); }
+        const int from = 48000;
+        const float ratioDb = Decibels::gainToDecibels(o2048.getRMSLevel(0, from, o2048.getNumSamples() - from) / ref.getRMSLevel(0, from, ref.getNumSamples() - from));
+        check(worstOut == 0.0f && std::abs(ratioDb + 6.0f) < 0.05f, "Output -6 dB: level -6 dB and block-size invariant", String(ratioDb, 3) + " dB, max diff " + String(worstOut));
     }
 
     // 3. State save/load round trip (params, curve, gate pattern, preset, UI size + view)
@@ -155,37 +164,38 @@ int main(int argc, char** argv) {
         auto sig = makeSignals(48000, 2.0);
         {
             std::unique_ptr<MannaEditor> ed(dynamic_cast<MannaEditor*>(p->createEditor()));
-            check(ed != nullptr && ed->getWidth() == mannaui::kBaseW && ed->getHeight() == mannaui::kCompactH, "Editor opens in compact view at 880 x 250",
+            check(ed != nullptr && ed->getWidth() == mannaui::kBaseW && ed->getHeight() == mannaui::kCompactH, "Editor opens in compact view at 1280 x 227",
                   String(ed->getWidth()) + " x " + String(ed->getHeight()));
             check(ed->isResizable(), "Editor is resizable");
             render(*p, sig, 512);                  // feed the waveform FIFO
+            ed->pumpVisualsForTest();
             for (int i = 0; i < 60; ++i) ed->getContent().repaint(), ed->getContent().getChildComponent(0)->repaint();
             savePng(*ed, outDir.getChildFile("ui-compact-1x.png"), 1.0f);
-            ed->setSize(1320, 375);
+            ed->setSize(1920, 341);
             check(std::abs(p->uiScale - 1.5) < 1e-6, "Resize to 150% stores scale 1.5", String(p->uiScale));
             savePng(*ed, outDir.getChildFile("ui-compact-1.5x.png"), 1.0f);
             ed->setExpanded(true);
-            check(ed->getWidth() == 1320 && ed->getHeight() == 960, "Expanded view keeps the scale (1320 x 960)", String(ed->getWidth()) + " x " + String(ed->getHeight()));
-            render(*p, sig, 512);
+            check(ed->getWidth() == 1920 && ed->getHeight() == 960, "Expanded view keeps the scale (1920 x 960)", String(ed->getWidth()) + " x " + String(ed->getHeight()));
+            render(*p, sig, 512); ed->pumpVisualsForTest();
             savePng(*ed, outDir.getChildFile("ui-expanded-1.5x.png"), 1.0f);
-            ed->setSize(880, 640);
+            ed->setSize(1280, 640);
             savePng(*ed, outDir.getChildFile("ui-expanded-1x.png"), 1.0f);
             savePng(*ed, outDir.getChildFile("ui-expanded-retina-2x.png"), 2.0f);
             auto* cons = ed->getConstrainer();
-            check(cons != nullptr && std::abs(cons->getFixedAspectRatio() - 880.0 / 640.0) < 1e-9, "Expanded view locks its aspect ratio");
+            check(cons != nullptr && std::abs(cons->getFixedAspectRatio() - 1280.0 / 640.0) < 1e-9, "Expanded view locks its aspect ratio");
             p->setCurrentProgram(8); // gate preset, for the gate grid screenshot
             savePng(*ed, outDir.getChildFile("ui-expanded-gate-preset.png"), 1.0f);
         }
         MemoryBlock m; p->getStateInformation(m);
         auto q = makeProc(48000, 512); q->setStateInformation(m.getData(), (int)m.getSize());
         std::unique_ptr<AudioProcessorEditor> ed2(q->createEditor());
-        check(ed2->getWidth() == 880 && ed2->getHeight() == 640, "Reopened editor restores expanded view and size", String(ed2->getWidth()) + " x " + String(ed2->getHeight()));
+        check(ed2->getWidth() == 1280 && ed2->getHeight() == 640, "Reopened editor restores expanded view and size", String(ed2->getWidth()) + " x " + String(ed2->getHeight()));
         ed2.reset();
         q->uiScale = 1.37; q->uiExpanded = false;
         MemoryBlock m3; q->getStateInformation(m3);
         auto r = makeProc(48000, 512); r->setStateInformation(m3.getData(), (int)m3.getSize());
         std::unique_ptr<AudioProcessorEditor> ed3(r->createEditor());
-        check(ed3->getWidth() == roundToInt(880 * 1.37) && ed3->getHeight() == roundToInt(250 * 1.37),
+        check(ed3->getWidth() == roundToInt(1280 * 1.37) && ed3->getHeight() == roundToInt(227 * 1.37),
               "Reopened editor restores a non-default size (137% compact)", String(ed3->getWidth()) + " x " + String(ed3->getHeight()));
     }
 

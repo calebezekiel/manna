@@ -3,176 +3,221 @@
 using namespace juce;
 using namespace mannaui;
 
-// =============================== LogoView ===============================
-void LogoView::paint(Graphics& g) {
-    auto r = getLocalBounds().toFloat();
-    const float cx = r.getCentreX();
-    const float glow = 0.55f + 0.45f * duckAmount; // brighter while MANNA is ducking
+namespace {
+Point<float> onCircle(float cx, float cy, float r, float a) { return {cx + r * std::sin(a), cy - r * std::cos(a)}; }
 
-    // light beam (soft layers + hot core)
-    for (int i = 5; i >= 1; --i) {
-        const float w = (float)i * 7.0f;
-        g.setColour(colours::blue.withAlpha(0.05f * glow));
-        g.fillRect(Rectangle<float>(cx - w * 0.5f, r.getY(), w, r.getHeight()));
+// Downscale with repeated 2x box steps, then one high-quality pass: no aliasing in the art.
+Image resampleArt(const Image& src, int tw, int th) {
+    Image cur = src;
+    while (cur.getWidth() >= tw * 2) {
+        Image half(Image::RGB, cur.getWidth() / 2, cur.getHeight() / 2, false);
+        Graphics hg(half);
+        hg.setImageResamplingQuality(Graphics::mediumResamplingQuality);
+        hg.drawImage(cur, 0, 0, half.getWidth(), half.getHeight(), 0, 0, cur.getWidth(), cur.getHeight());
+        cur = half;
     }
-    ColourGradient core(colours::blueHot.withAlpha(0.0f), cx, r.getY(), colours::blueHot.withAlpha(0.0f), cx, r.getBottom(), false);
-    core.addColour(0.15, colours::blueHot.withAlpha(0.9f * glow));
-    core.addColour(0.85, colours::blueHot.withAlpha(0.9f * glow));
-    g.setGradientFill(core);
-    g.fillRect(Rectangle<float>(cx - 1.2f, r.getY(), 2.4f, r.getHeight()));
+    Image out(Image::RGB, jmax(1, tw), jmax(1, th), false);
+    Graphics og(out);
+    og.setImageResamplingQuality(Graphics::highResamplingQuality);
+    og.drawImage(cur, 0, 0, out.getWidth(), out.getHeight(), 0, 0, cur.getWidth(), cur.getHeight());
+    return out;
+}
 
-    // halo
-    const float hw = r.getWidth() * 0.5f, hy = r.getY() + r.getHeight() * 0.2f;
-    Rectangle<float> halo(cx - hw * 0.5f, hy - 9.0f, hw, 18.0f);
-    for (int i = 3; i >= 1; --i) {
-        g.setColour(colours::blue.withAlpha(0.12f * glow));
-        g.drawEllipse(halo, 3.0f + (float)i * 3.0f);
+const Image& artImage(bool exp) {
+    static Image e = ImageCache::getFromMemory(BinaryData::bg_expanded_jpg, BinaryData::bg_expanded_jpgSize);
+    static Image c = ImageCache::getFromMemory(BinaryData::bg_compact_jpg, BinaryData::bg_compact_jpgSize);
+    return exp ? e : c;
+}
+
+Rectangle<int> snap(Rectangle<float> r) { return r.getSmallestIntegerContainer(); }
+Rectangle<int> knobBounds(const mannaart::Knob& k) {
+    const float R = k.arcR + jmax(4.0f, (k.arcR - k.rimR) * 0.9f);
+    return snap(Rectangle<float>(k.cx - R, k.cy - R, 2 * R, 2 * R));
+}
+const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate"}; return a; }
+float levelNorm(float peak) { // -48..0 dBFS -> 0..1
+    const float db = 20.0f * std::log10(jmax(1.0e-5f, peak));
+    return jlimit(0.0f, 1.0f, (db + 48.0f) / 48.0f);
+}
+} // namespace
+
+// =============================== ArtKnob ===============================
+bool ArtKnob::hitTest(int x, int y) {
+    const float cx = geo.cx - (float)getX(), cy = geo.cy - (float)getY();
+    return Point<float>((float)x, (float)y).getDistanceFrom({cx, cy}) <= geo.arcR + 4.0f;
+}
+
+void ArtKnob::paint(Graphics& g) {
+    const float cx = geo.cx - (float)getX(), cy = geo.cy - (float)getY();
+    const auto rp = getRotaryParameters();
+    const float a0 = rp.startAngleRadians, a1 = rp.endAngleRadians;
+    const float pos = (float)valueToProportionOfLength(getValue());
+    const float av = a0 + pos * (a1 - a0);
+    const float from = bipolar ? (a0 + a1) * 0.5f : a0;
+    const float R = geo.arcR, w = jmax(1.6f, (geo.arcR - geo.rimR) * 0.36f);
+    const bool hot = isMouseOverOrDragging();
+    const float glowK = 1.0f + 0.6f * breath + (hot ? 0.25f : 0.0f);
+
+    Path track; track.addCentredArc(cx, cy, R, R, 0.0f, a0, a1, true);
+    g.setColour(Colour(0xff0c1a2b)); g.strokePath(track, PathStrokeType(w, PathStrokeType::curved, PathStrokeType::rounded));
+
+    if (std::abs(av - from) > 0.001f) {
+        Path arc; arc.addCentredArc(cx, cy, R, R, 0.0f, jmin(from, av), jmax(from, av), true);
+        const PathStrokeType st(w, PathStrokeType::curved, PathStrokeType::rounded);
+        g.setColour(colours::blueGlow.withAlpha(jmin(1.0f, 0.10f * glowK))); g.strokePath(arc, PathStrokeType(w * 3.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour(colours::blueGlow.withAlpha(jmin(1.0f, 0.22f * glowK))); g.strokePath(arc, PathStrokeType(w * 2.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour(colours::blue); g.strokePath(arc, st);
+        g.setColour(colours::ice.withAlpha(0.9f)); g.strokePath(arc, PathStrokeType(w * 0.34f, PathStrokeType::curved, PathStrokeType::rounded));
     }
-    g.setColour(colours::blueHot.withAlpha(0.95f));
-    g.drawEllipse(halo, 2.6f);
+    // tip
+    const auto tip = onCircle(cx, cy, R, av);
+    g.setColour(colours::blueGlow.withAlpha(0.35f)); g.fillEllipse(Rectangle<float>(w * 3.2f, w * 3.2f).withCentre(tip));
+    g.setColour(Colours::white); g.fillEllipse(Rectangle<float>(w * 1.35f, w * 1.35f).withCentre(tip));
 
-    // drops: fixed constellation from the logo, drifting slowly downward and fading
-    static const float drops[][3] = { // x offset (fraction of width), y (fraction of height), size
-        {-0.24f, 0.36f, 1.0f}, {0.24f, 0.36f, 1.0f}, {-0.40f, 0.50f, 0.75f}, {-0.12f, 0.49f, 1.15f},
-        {0.12f, 0.49f, 1.15f}, {0.40f, 0.50f, 0.75f}, {-0.26f, 0.63f, 1.0f}, {0.0f, 0.65f, 1.2f},
-        {0.26f, 0.63f, 1.0f}, {-0.12f, 0.77f, 0.95f}, {0.12f, 0.77f, 0.95f}};
-    const float span = r.getHeight() * 0.62f;
-    for (int i = 0; i < 11; ++i) {
-        const float phase = std::fmod(time * 0.06f + (float)i * 0.0f, 1.0f);
-        float y = r.getY() + drops[i][1] * r.getHeight() + phase * span * 0.25f;
-        float alpha = 1.0f;
-        const float fall = std::fmod(time * 0.18f + (float)i * 0.37f, 1.0f); // individual shimmer
-        alpha = 0.75f + 0.25f * std::sin(fall * MathConstants<float>::twoPi);
-        if (y > r.getBottom() - 8.0f) y -= span * 0.25f;
-        const float s = drops[i][2] * r.getWidth() * 0.055f;
-        const float x = cx + drops[i][0] * r.getWidth() * 0.8f;
-        Path d; // teardrop
-        d.startNewSubPath(x, y - s * 1.6f);
-        d.cubicTo(x + s * 0.2f, y - s * 0.9f, x + s, y - s * 0.2f, x + s, y + s * 0.35f);
-        d.addCentredArc(x, y + s * 0.35f, s, s, 0.0f, MathConstants<float>::halfPi, MathConstants<float>::pi * 1.5f, false);
-        d.cubicTo(x - s, y - s * 0.2f, x - s * 0.2f, y - s * 0.9f, x, y - s * 1.6f);
-        d.closeSubPath();
-        for (int k = 3; k >= 1; --k) { // soft electric glow
-            g.setColour(colours::blue.withAlpha(0.10f * alpha * glow));
-            g.strokePath(d, PathStrokeType(s * 0.45f * (float)k));
+    // engraved pointer slot near the rim of the painted cap (like the painted oval slot)
+    const float r0 = geo.rimR * 0.52f, r1 = geo.rimR * 0.86f, sw = jmax(2.2f, geo.rimR * 0.11f);
+    const auto p0 = onCircle(cx, cy, r0, av), p1 = onCircle(cx, cy, r1, av);
+    Path slot; slot.addLineSegment(Line<float>(p0, p1), 0.0f);
+    g.setColour(Colour(0x60fff6dc)); g.strokePath(slot, PathStrokeType(sw + 1.4f, PathStrokeType::curved, PathStrokeType::rounded), AffineTransform::translation(0.0f, 0.6f));
+    g.setColour(colours::engraved); g.strokePath(slot, PathStrokeType(sw, PathStrokeType::curved, PathStrokeType::rounded));
+    g.setColour(Colour(0xfffff1cc)); g.strokePath(slot, PathStrokeType(sw * 0.36f, PathStrokeType::curved, PathStrokeType::rounded));
+
+    if (valueOnCap == ValueOnCap::Always || (valueOnCap == ValueOnCap::Hover && hot)) {
+        const float fh = jmax(8.5f, geo.rimR * 0.25f);
+        auto tr = Rectangle<float>(geo.rimR * 0.95f, fh * 1.3f).withCentre({cx, cy});
+        const auto t = getTextFromValue(getValue());
+        g.setFont(sans(fh));
+        g.setColour(Colour(0x90fff6de)); g.drawText(t, tr.translated(0.0f, 0.8f), Justification::centred, false);
+        g.setColour(Colour(0xf2120b03)); g.drawText(t, tr, Justification::centred, false);
+    }
+}
+
+// =============================== ValueText ===============================
+void ValueText::paint(Graphics& g) {
+    g.setColour(colours::text);
+    g.setFont(sans((float)getHeight() * fontScale));
+    g.drawText(slider.getTextFromValue(slider.getValue()), getLocalBounds(), Justification::centred, false);
+}
+
+// =============================== Buttons ===============================
+void LedToggle::paintButton(Graphics& g, bool over, bool down) {
+    getLookAndFeel().drawButtonBackground(g, *this, {}, over, down);
+    const auto c = led - getPosition().toFloat();
+    drawLedBar(g, c, 18.0f, 5.2f, getToggleState());
+}
+
+void ArtButton::paintButton(Graphics& g, bool over, bool down) {
+    auto b = getLocalBounds().toFloat();
+    switch (kind) {
+        case Kind::Plain:
+        case Kind::AutoFitLed:
+            getLookAndFeel().drawButtonBackground(g, *this, {}, over, down);
+            if (kind == Kind::AutoFitLed)
+                drawLedBar(g, led - getPosition().toFloat(), 18.0f, 5.2f, true, busy ? 0.55f + 0.45f * std::sin(time * 9.0f) : 1.0f);
+            break;
+        case Kind::AutoFitGold: {
+            const float a = busy ? 0.10f + 0.10f * std::sin(time * 9.0f) : (down ? 0.10f : (over ? 0.06f : 0.0f));
+            if (a > 0.0f) { g.setColour(Colours::white.withAlpha(a)); g.fillRoundedRectangle(b.reduced(6.0f, 5.0f), b.getHeight() * 0.25f); }
+            break;
         }
-        ColourGradient dg(Colours::white, x, y - s * 0.6f, colours::blueHot.withAlpha(0.95f), x, y + s * 1.3f, false);
-        g.setGradientFill(dg);
-        g.setOpacity(alpha);
-        g.fillPath(d);
-        g.setOpacity(1.0f);
+        case Kind::ViewExpand:
+        case Kind::ViewCollapse: {
+            auto r = b.reduced(2.0f);
+            g.setColour(colours::ink.withAlpha(over ? 0.85f : 0.6f)); g.fillRoundedRectangle(r, 5.0f);
+            g.setColour(over ? colours::goldHi : colours::gold); g.drawRoundedRectangle(r, 5.0f, 1.2f);
+            Path p; const float cx = r.getCentreX(), cy = r.getCentreY(), s = r.getHeight() * 0.18f;
+            const float dir = kind == Kind::ViewExpand ? 1.0f : -1.0f; // expand = chevrons down
+            for (int k = 0; k < 2; ++k) {
+                const float y = cy + dir * ((float)k * s * 1.1f - s * 0.55f);
+                p.startNewSubPath(cx - s * 1.5f, y - dir * s * 0.6f); p.lineTo(cx, y + dir * s * 0.6f); p.lineTo(cx + s * 1.5f, y - dir * s * 0.6f);
+            }
+            g.strokePath(p, PathStrokeType(1.4f, PathStrokeType::curved, PathStrokeType::rounded));
+            break;
+        }
     }
 }
 
-// =============================== ModeList ===============================
-void ModeList::paint(Graphics& g) {
-    const int sel = roundToInt(param.convertFrom0to1(param.getValue()));
-    const float rowH = (float)getHeight() / 5.0f;
-    // thin connector line between LEDs, like the banner
-    g.setColour(Colour(0xff3a3a3a));
-    g.drawLine(16.0f, rowH * 0.5f, 16.0f, rowH * 4.5f, 1.0f);
-    for (int i = 0; i < 5; ++i) {
-        auto row = Rectangle<float>(0, rowH * (float)i, (float)getWidth(), rowH);
-        auto led = Rectangle<float>(10.0f, row.getCentreY() - 6.0f, 12.0f, 12.0f);
-        MannaLookAndFeel::drawLed(g, led, i == sel, i == hover);
-        g.setColour(i == sel ? colours::text : (i == hover ? colours::text.withAlpha(0.85f) : colours::textDim));
-        g.setFont(labelFont(rowH * 0.42f, 0.1f));
-        g.drawText(modeNames()[i], row.withTrimmedLeft(36.0f), Justification::centredLeft);
-    }
+// =============================== Scope ===============================
+Point<float> Scope::toScreen(manna::CurvePoint c) const {
+    auto p = plot(); return {p.getX() + c.x * p.getWidth(), p.getBottom() - c.y * p.getHeight()};
 }
-
-void ModeList::mouseDown(const MouseEvent& e) {
-    const int r = rowAt(e.y);
-    param.beginChangeGesture();
-    param.setValueNotifyingHost(param.convertTo0to1((float)r));
-    param.endChangeGesture();
-    repaint();
-}
-
-// =============================== CurveEditor ===============================
-Point<float> CurveEditor::toScreen(manna::CurvePoint c) const {
-    auto p = plot();
-    return {p.getX() + c.x * p.getWidth(), p.getBottom() - c.y * p.getHeight()};
-}
-manna::CurvePoint CurveEditor::fromScreen(Point<float> s) const {
+manna::CurvePoint Scope::fromScreen(Point<float> s) const {
     auto p = plot();
     return {jlimit(0.0f, 1.0f, (s.x - p.getX()) / p.getWidth()), jlimit(0.0f, 1.0f, (p.getBottom() - s.y) / p.getHeight())};
 }
-int CurveEditor::hit(Point<float> s) const {
+int Scope::hit(Point<float> s) const {
     for (int i = (int)pts.size() - 1; i >= 0; --i)
-        if (toScreen(pts[(size_t)i]).getDistanceFrom(s) < 9.0f) return i;
+        if (toScreen(pts[(size_t)i]).getDistanceFrom(s) < 8.0f) return i;
     return -1;
 }
-
-void CurveEditor::pushFrame(float sc, float out, float gain) {
-    histSc[histPos] = sc; histOut[histPos] = out; histGain[histPos] = gain;
-    histPos = (histPos + 1) % kHist;
+void Scope::pushFrame(float in, float sc, float out) {
+    hIn[histPos] = in; hSc[histPos] = sc; hOut[histPos] = out; histPos = (histPos + 1) % kHist;
 }
 
-void CurveEditor::paint(Graphics& g) {
-    auto b = getLocalBounds().toFloat();
-    g.setColour(Colour(0xff060a12)); g.fillRoundedRectangle(b, 8.0f);
-    g.setColour(colours::panelEdge); g.drawRoundedRectangle(b.reduced(0.5f), 8.0f, 1.0f);
+void Scope::paint(Graphics& g) {
     auto p = plot();
+    // grid (the art keeps its frame; we redraw the faint grid)
+    g.setColour(Colour(0x1e4a7ab0));
+    for (int i = 1; i < 12; ++i) g.drawVerticalLine(roundToInt(p.getX() + p.getWidth() * (float)i / 12.0f), p.getY(), p.getBottom());
+    for (int i = 1; i < 6; ++i) g.drawHorizontalLine(roundToInt(p.getY() + p.getHeight() * (float)i / 6.0f), p.getX(), p.getRight());
 
-    // grid
-    g.setColour(Colour(0xff121a28));
-    for (int i = 1; i < 4; ++i) {
-        const float x = p.getX() + p.getWidth() * (float)i / 4.0f; g.drawVerticalLine(roundToInt(x), p.getY(), p.getBottom());
-        const float y = p.getY() + p.getHeight() * (float)i / 4.0f; g.drawHorizontalLine(roundToInt(y), p.getX(), p.getRight());
-    }
-
-    // live waveform overlay: sidechain (blue) behind, shaped output (gold) in front
-    const float bw = p.getWidth() / (float)kHist;
-    for (int i = 0; i < kHist; ++i) {
-        const int idx = (histPos + i) % kHist;
-        const float x = p.getX() + (float)i * bw;
-        const float hs = jmin(1.0f, histSc[idx]) * p.getHeight() * 0.48f;
-        const float ho = jmin(1.0f, histOut[idx]) * p.getHeight() * 0.48f;
-        g.setColour(colours::blue.withAlpha(0.22f));
-        g.fillRect(x, p.getCentreY() - hs, bw + 0.3f, hs * 2.0f);
-        g.setColour(colours::gold.withAlpha(0.32f));
-        g.fillRect(x, p.getCentreY() - ho, bw + 0.3f, ho * 2.0f);
-    }
-
-    // envelope curve, rasterized exactly like the engine does
+    // envelope curve (one cycle), rasterized exactly like the engine
     manna::CurveSpec spec; spec.count = (int)std::min(pts.size(), (size_t)manna::kMaxCurvePoints);
     for (int i = 0; i < spec.count; ++i) spec.points[(size_t)i] = pts[(size_t)i];
     spec.tension = proc.getCurveTension();
     manna::LutTable lut; manna::rasterizeCurve(spec, lut);
     Path c;
-    for (int i = 0; i <= 256; ++i) {
-        const float x = (float)i / 256.0f;
-        const auto s = toScreen({x, manna::readLut(lut, x)});
+    for (int i = 0; i <= 200; ++i) {
+        const float x = (float)i / 200.0f; const auto s = toScreen({x, manna::readLut(lut, x)});
         if (i == 0) c.startNewSubPath(s); else c.lineTo(s);
     }
-    Path fill(c); fill.lineTo(p.getRight(), p.getBottom()); fill.lineTo(p.getX(), p.getBottom()); fill.closeSubPath();
-    g.setGradientFill(ColourGradient(colours::blue.withAlpha(0.20f), 0, p.getY(), colours::blue.withAlpha(0.0f), 0, p.getBottom(), false));
+    g.setColour(colours::goldHi.withAlpha(hover ? 0.55f : 0.22f)); g.strokePath(c, PathStrokeType(hover ? 1.6f : 1.2f));
+
+    // live traces: input (blue), sidechain (gold), output (cyan, filled)
+    auto trace = [&](const float* h, float lift) {
+        Path t;
+        for (int i = 0; i < kHist; ++i) {
+            const float v = levelNorm(h[(histPos + i) % kHist]);
+            const Point<float> q(p.getX() + p.getWidth() * (float)i / (float)(kHist - 1), p.getBottom() - (lift + v * (1.0f - lift)) * p.getHeight() * 0.92f);
+            if (i == 0) t.startNewSubPath(q); else t.lineTo(q);
+        }
+        return t;
+    };
+    const Path tin = trace(hIn, 0.0f), tsc = trace(hSc, 0.0f), tout = trace(hOut, 0.0f);
+    Path fill(tout); fill.lineTo(p.getRight(), p.getBottom()); fill.lineTo(p.getX(), p.getBottom()); fill.closeSubPath();
+    g.setGradientFill(ColourGradient(colours::cyan.withAlpha(0.28f), 0, p.getY(), colours::blue.withAlpha(0.02f), 0, p.getBottom(), false));
     g.fillPath(fill);
-    g.setColour(colours::blue.withAlpha(0.25f)); g.strokePath(c, PathStrokeType(6.0f));
-    g.setColour(colours::blueHot); g.strokePath(c, PathStrokeType(2.0f));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        const auto s = toScreen(pts[i]);
-        g.setColour(colours::gold); g.fillEllipse(s.x - 4.5f, s.y - 4.5f, 9.0f, 9.0f);
-        g.setColour(Colour(0xff1a1206)); g.drawEllipse(s.x - 4.5f, s.y - 4.5f, 9.0f, 9.0f, 1.0f);
+    auto glowLine = [&](const Path& t, Colour col, float w) {
+        g.setColour(col.withAlpha(0.18f)); g.strokePath(t, PathStrokeType(w * 3.5f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour(col); g.strokePath(t, PathStrokeType(w, PathStrokeType::curved, PathStrokeType::rounded));
+    };
+    glowLine(tin, colours::blueGlow.withAlpha(0.85f), 1.2f);
+    glowLine(tsc, colours::amber, 1.5f);
+    glowLine(tout, colours::cyan, 1.8f);
+
+    if (hover) {
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const auto s = toScreen(pts[i]);
+            g.setColour(colours::gold); g.fillEllipse(s.x - 4.0f, s.y - 4.0f, 8.0f, 8.0f);
+            g.setColour(colours::ink); g.drawEllipse(s.x - 4.0f, s.y - 4.0f, 8.0f, 8.0f, 1.0f);
+        }
+        g.setColour(colours::textDim); g.setFont(sans(9.5f));
+        g.drawText("CURVE: DRAG POINTS  -  DOUBLE-CLICK ADD / REMOVE", p.reduced(4.0f, 2.0f), Justification::bottomRight);
     }
-    g.setColour(colours::textDim); g.setFont(labelFont(10.0f));
-    g.drawText("DRAG POINTS  -  DOUBLE-CLICK TO ADD / REMOVE", b.reduced(12, 4), Justification::bottomRight);
+    if (status.isNotEmpty()) {
+        g.setColour(colours::textDim); g.setFont(sans(10.0f));
+        g.drawText(status, p.reduced(4.0f, 2.0f), hover ? Justification::bottomLeft : Justification::bottomRight);
+    }
 }
 
-void CurveEditor::mouseDown(const MouseEvent& e) { dragIndex = hit(e.position); }
-void CurveEditor::mouseDrag(const MouseEvent& e) {
+void Scope::mouseDown(const MouseEvent& e) { dragIndex = hit(e.position); }
+void Scope::mouseDrag(const MouseEvent& e) {
     if (dragIndex < 0) return;
-    auto c = fromScreen(e.position);
-    const size_t i = (size_t)dragIndex;
-    if (i == 0) c.x = 0.0f;
-    else if (i == pts.size() - 1) c.x = 1.0f;
-    else c.x = jlimit(pts[i - 1].x, pts[i + 1].x, c.x);
-    pts[i] = c;
-    commit(); repaint();
+    auto c = fromScreen(e.position); const size_t i = (size_t)dragIndex;
+    if (i == 0) c.x = 0.0f; else if (i == pts.size() - 1) c.x = 1.0f; else c.x = jlimit(pts[i - 1].x, pts[i + 1].x, c.x);
+    pts[i] = c; proc.setCurvePoints(pts); repaint();
 }
-void CurveEditor::mouseUp(const MouseEvent&) { dragIndex = -1; }
-void CurveEditor::mouseDoubleClick(const MouseEvent& e) {
+void Scope::mouseDoubleClick(const MouseEvent& e) {
     const int h = hit(e.position);
     if (h > 0 && h < (int)pts.size() - 1) pts.erase(pts.begin() + h);
     else if (h < 0 && pts.size() < (size_t)manna::kMaxCurvePoints) {
@@ -180,153 +225,215 @@ void CurveEditor::mouseDoubleClick(const MouseEvent& e) {
         auto it = std::upper_bound(pts.begin(), pts.end(), c.x, [](float x, const manna::CurvePoint& q) { return x < q.x; });
         pts.insert(it, c);
     }
-    commit(); repaint();
+    proc.setCurvePoints(pts); repaint();
 }
 
-// =============================== GateGrid ===============================
-void GateGrid::paint(Graphics& g) {
+// =============================== GateSteps ===============================
+// Cells in four groups of four, matching the painted plate (20-unit cells, small and group gaps).
+Rectangle<float> GateSteps::cell(int i) const {
+    const float W = (float)getWidth(), H = (float)getHeight();
+    const float x0 = W * 0.0253f, span = W * 0.951f;            // painted cells run from 870 to 1247
+    const float small = span * 0.0074f, group = span * 0.0204f;
+    const float cw = (span - 12.0f * small - 3.0f * group) / 16.0f;
+    const float x = x0 + (float)i * cw + (float)(i - i / 4) * small + (float)(i / 4) * group;
+    const float ch = jmin(H * 0.64f, cw * 1.03f);
+    return {x, H * 0.5f - ch * 0.5f, cw, ch};
+}
+int GateSteps::stepAt(float x) const {
+    for (int i = 0; i < 16; ++i) { auto c = cell(i); if (x < c.getRight() + 2.0f) return i; }
+    return 15;
+}
+void GateSteps::paint(Graphics& g) {
     const uint32_t pat = proc.getGatePattern();
-    const float w = (float)getWidth() / 16.0f;
-    const bool active = roundToInt(proc.apvts.getRawParameterValue("mode")->load()) == 4;
     const int steps = roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load());
+    const bool gateMode = roundToInt(proc.apvts.getRawParameterValue("mode")->load()) == 4;
     for (int i = 0; i < 16; ++i) {
-        auto cell = Rectangle<float>((float)i * w, 0, w, (float)getHeight()).reduced(2.0f);
+        auto r = cell(i);
         const bool on = (pat >> i) & 1u;
-        if (i >= steps) { g.setColour(Colour(0xff080c14)); g.fillRoundedRectangle(cell, 3.0f); continue; } // beyond the loop length
-        g.setColour(on ? (active ? colours::gold : colours::goldDim) : Colour(0xff0d131e));
-        g.fillRoundedRectangle(cell, 3.0f);
-        g.setColour(i % 4 == 0 ? colours::textDim : colours::panelEdge);
-        g.drawRoundedRectangle(cell, 3.0f, 1.0f);
+        if (i >= steps) {
+            g.setColour(Colour(0xff060b13)); g.fillRoundedRectangle(r, 3.0f);
+            g.setColour(Colour(0xff17222f)); g.drawRoundedRectangle(r, 3.0f, 0.8f);
+            continue;
+        }
+        if (on) {
+            const float a = gateMode ? 1.0f : 0.7f;
+            g.setColour(colours::amber.withAlpha(0.20f * a)); g.fillRoundedRectangle(r.expanded(3.0f), 5.0f);
+            g.setGradientFill(ColourGradient(colours::goldHi.withMultipliedAlpha(a), r.getCentreX(), r.getY(), Colour(0xffe09a3a).withMultipliedAlpha(a), r.getCentreX(), r.getBottom(), false));
+            g.fillRoundedRectangle(r, 3.0f);
+            g.setColour(Colour(0xfffff3cf).withAlpha(0.9f * a)); g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 0.8f);
+        } else {
+            g.setGradientFill(ColourGradient(Colour(0xff17406e), r.getCentreX(), r.getY(), Colour(0xff0b2140), r.getCentreX(), r.getBottom(), false));
+            g.fillRoundedRectangle(r, 3.0f);
+            g.setColour(Colour(0xff3d78b4)); g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 0.8f);
+        }
     }
 }
-void GateGrid::mouseDown(const MouseEvent& e) {
+void GateSteps::mouseDown(const MouseEvent& e) {
+    if (e.mods.isPopupMenu()) {
+        PopupMenu m; const int steps = roundToInt(proc.apvts.getRawParameterValue("gatesteps")->load());
+        m.addSectionHeader("GATE LENGTH");
+        for (int s : {4, 6, 8, 12, 16}) m.addItem(s, String(s) + " steps", true, s == steps);
+        m.showMenuAsync(PopupMenu::Options().withTargetComponent(this), [this](int r) {
+            if (r <= 0) return;
+            auto* prm = proc.apvts.getParameter("gatesteps");
+            prm->beginChangeGesture(); prm->setValueNotifyingHost(prm->convertTo0to1((float)r)); prm->endChangeGesture(); repaint();
+        });
+        return;
+    }
     const int s = stepAt(e.position.x);
-    const uint32_t pat = proc.getGatePattern();
-    paintValue = !((pat >> s) & 1u);
-    lastStep = -1;
-    mouseDrag(e);
+    paintValue = !((proc.getGatePattern() >> s) & 1u);
+    lastStep = -1; mouseDrag(e);
 }
-void GateGrid::mouseDrag(const MouseEvent& e) {
+void GateSteps::mouseDrag(const MouseEvent& e) {
+    if (e.mods.isPopupMenu()) return;
     const int s = stepAt(e.position.x);
     if (s == lastStep) return;
     lastStep = s;
     uint32_t pat = proc.getGatePattern();
     pat = paintValue ? (pat | (1u << s)) : (pat & ~(1u << s));
-    proc.setGatePattern(pat);
-    repaint();
+    proc.setGatePattern(pat); repaint();
+}
+
+// =============================== Meter ===============================
+void Meter::push(float peak) {
+    const float v = levelNorm(peak);
+    level = v > level ? v : level - (level - v) * 0.18f;
+    if (v >= hold) { hold = v; holdFrames = 30; } else if (--holdFrames < 0) hold = jmax(level, hold - 0.02f);
+}
+void Meter::paint(Graphics& g) {
+    auto b = getLocalBounds().toFloat().reduced(3.0f, 4.0f);
+    constexpr int n = 24;
+    const float sh = b.getHeight() / (float)n;
+    for (int i = 0; i < n; ++i) {
+        const float frac = ((float)i + 0.5f) / (float)n;
+        auto r = Rectangle<float>(b.getX(), b.getBottom() - (float)(i + 1) * sh + 0.8f, b.getWidth(), sh - 1.6f);
+        const bool lit = frac <= level;
+        const Colour col = frac > 0.78f ? colours::amber : (frac > 0.6f ? Colour(0xff66d4ff) : colours::blue);
+        g.setColour(lit ? col : Colour(0xff0a1422)); g.fillRoundedRectangle(r, 1.2f);
+        if (lit) { g.setColour(col.withAlpha(0.25f)); g.fillRoundedRectangle(r.expanded(1.5f, 0.6f), 2.0f); }
+    }
+    if (hold > 0.02f) { g.setColour(Colours::white.withAlpha(0.9f)); g.fillRect(b.getX(), b.getBottom() - hold * b.getHeight(), b.getWidth(), 1.3f); }
 }
 
 // =============================== Editor ===============================
 void MannaEditor::Content::paint(Graphics& g) {
-    auto b = getLocalBounds().toFloat();
-    g.setGradientFill(ColourGradient(colours::bgTop, 0, 0, colours::bgBottom, 0, b.getBottom(), false));
-    g.fillAll();
-    // soft blue haze behind the logo and the knob
-    g.setGradientFill(ColourGradient(colours::blue.withAlpha(0.10f), 100, 120, colours::blue.withAlpha(0.0f), 330, 120, true));
-    g.fillRect(b);
-    // stars
-    Random rng(316);
-    for (int i = 0; i < 70; ++i) {
-        const float x = rng.nextFloat() * b.getWidth(), y = rng.nextFloat() * b.getHeight();
-        g.setColour(Colours::white.withAlpha(0.05f + rng.nextFloat() * 0.18f));
-        g.fillEllipse(x, y, 1.2f, 1.2f);
+    const float artH = expanded ? mannaart::kExpH : mannaart::kCmpH;
+    const float phys = jmax(0.1f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const int tw = roundToInt(mannaart::kW * phys), th = roundToInt(artH * phys);
+    if (cache.isNull() || cacheW != tw || cacheExpanded != expanded) {
+        cache = resampleArt(artImage(expanded), tw, th);
+        cacheW = tw; cacheExpanded = expanded;
     }
-    // title
-    g.setColour(colours::text);
-    g.setFont(titleFont(58.0f, 0.42f));
-    g.drawText("MANNA", Rectangle<float>(180, 70, 370, 80).translated(10.0f, 0), Justification::centred, false); // tracking adds a trailing gap; nudge right
-    g.setColour(colours::text.withAlpha(0.8f));
-    g.setFont(labelFont(15.0f, 0.42f));
-    g.drawText("SIDECHAIN SHAPER", Rectangle<float>(195, 148, 340, 24), Justification::centred);
-    g.setColour(colours::textDim);
-    g.setFont(labelFont(10.0f, 0.3f));
-    g.drawText("316", Rectangle<float>(195, 210, 340, 16), Justification::centred);
-    // gold divider
-    g.setGradientFill(ColourGradient(colours::gold.withAlpha(0.0f), 0, 46, colours::gold.withAlpha(0.0f), 0, 240, false));
-    ColourGradient dg(colours::gold.withAlpha(0.0f), 545, 46, colours::gold.withAlpha(0.0f), 545, 240, false);
-    dg.addColour(0.5, colours::gold);
-    g.setGradientFill(dg);
-    g.fillRect(Rectangle<float>(544.5f, 46, 1.5f, 194));
-
-    if (expanded) {
-        ColourGradient sg(colours::gold.withAlpha(0.0f), 0, 250, colours::gold.withAlpha(0.0f), b.getWidth(), 250, false);
-        sg.addColour(0.5, colours::goldDim);
-        g.setGradientFill(sg);
-        g.fillRect(Rectangle<float>(20, 250, b.getWidth() - 40, 1.0f));
-        g.setColour(colours::textDim);
-        g.setFont(labelFont(11.0f, 0.3f));
-        g.drawText("CURVE", Rectangle<float>(16, 256, 200, 16), Justification::centredLeft);
-        g.drawText("GATE PATTERN", Rectangle<float>(16, 540, 200, 16), Justification::centredLeft);
-        g.drawText("BANDS + TIMING", Rectangle<float>(590, 256, 260, 16), Justification::centredLeft);
-        g.setColour(colours::panelEdge);
-        g.drawRoundedRectangle(Rectangle<float>(580, 274, 290, 352), 8.0f, 1.0f);
-    }
+    g.fillAll(colours::ink);
+    g.drawImageTransformed(cache, AffineTransform::scale(mannaart::kW / (float)cache.getWidth(), artH / (float)cache.getHeight()), false);
+}
+void MannaEditor::Content::mouseDoubleClick(const MouseEvent& e) {
+    const auto title = expanded ? Rectangle<float>(480, 0, 320, 64) : Rectangle<float>(10, 20, 320, 160);
+    if (title.contains(e.position) && onTitleDoubleClick) onTitleDoubleClick();
 }
 
-MannaEditor::MannaEditor(MannaProcessor& p)
-    : AudioProcessorEditor(p), proc(p),
-      modeList(*p.apvts.getParameter("mode")), curve(p), gate(p) {
-    // Read the saved size/view FIRST: setResizable()/setConstrainer() can call resized(),
-    // which would overwrite proc.uiScale before we use it.
-    const double savedScale = juce::jlimit(0.7, 2.5, proc.uiScale);
+MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), scope(p), gate(p) {
+    // Read the saved size/view FIRST: setResizable()/setConstrainer() can call resized().
+    const double savedScale = jlimit(kMinScale, kMaxScale, proc.uiScale);
     const bool savedExpanded = proc.uiExpanded;
     setLookAndFeel(&lnf);
     addAndMakeVisible(content);
-    for (Component* c : std::initializer_list<Component*>{&logo, &modeList, &curve, &gate, &depth, &low, &high, &xover, &length, &offset, &thresh,
-                                                          &soloLow, &preDuck, &autoGain, &kickFocus, &presetBox, &divisionBox, &gateDivBox,
-                                                          &kickFit, &viewToggle, &scStatus, &fitStatus})
-        content.addAndMakeVisible(c);
-    logo.setInterceptsMouseClicks(false, false);
+    content.onTitleDoubleClick = [this] { setExpanded(!expanded); };
 
-    auto knob = [this](Slider& s, const char* id, const char* name, bool big = false) {
-        s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle(Slider::TextBoxBelow, false, big ? 90 : 70, big ? 22 : 16);
-        s.setDoubleClickReturnValue(true, (double)proc.apvts.getParameter(id)->convertFrom0to1(proc.apvts.getParameter(id)->getDefaultValue()));
-        sAtt.push_back(std::make_unique<SA>(proc.apvts, id, s));
-        auto l = std::make_unique<Label>(String(), name);
-        l->setJustificationType(Justification::centred);
-        l->setFont(labelFont(big ? 13.0f : 11.0f, 0.25f));
-        l->setColour(Label::textColourId, colours::textDim);
-        l->setInterceptsMouseClicks(false, false);
-        l->getProperties().set("for", s.getComponentID());
-        content.addAndMakeVisible(*l);
-        knobLabels.push_back(std::move(l));
+    namespace E = mannaart::exp; namespace C = mannaart::cmp;
+    auto knob = [this](ArtKnob& k, const mannaart::Knob& geo, const char* id, const char* tip) {
+        k.setGeometry(geo);
+        auto* prm = proc.apvts.getParameter(id);
+        sAtt.push_back(std::make_unique<SA>(proc.apvts, id, k));
+        k.setDoubleClickReturnValue(true, (double)prm->convertFrom0to1(prm->getDefaultValue()));
+        k.setTooltip(tip);
+        content.addAndMakeVisible(k);
+        k.setBounds(knobBounds(geo));
     };
-    knob(depth, "depth", "DEPTH", true);
-    knob(low, "low", "LOW"); knob(high, "high", "HIGH"); knob(xover, "crossover", "XOVER");
-    knob(length, "length", "LENGTH"); knob(offset, "offset", "OFFSET"); knob(thresh, "threshold", "SC THRESH");
-    depth.setTooltip("How deep MANNA ducks.");
-    low.setTooltip("Duck depth below the crossover (sub/bass).");
-    high.setTooltip("Duck depth above the crossover.");
-    length.setTooltip("Envelope length. AUTO = one division. KICK FIT sets this from your kick.");
+    knob(depth, E::k_depth, "depth", "DEPTH: how deep MANNA ducks.");
+    knob(low, E::k_low, "low", "LOW DEPTH: duck depth below the crossover (sub and bass).");
+    knob(high, E::k_high, "high", "HIGH DEPTH: duck depth above the crossover.");
+    knob(xover, E::k_xover, "crossover", "CROSSOVER between the low and high bands.");
+    knob(length, E::k_length, "length", "LENGTH of each duck. AUTO = one division. AUTO-FIT sets it from your kick.");
+    knob(offset, E::k_offset, "offset", "OFFSET: nudge the duck earlier or later.");
+    knob(thresh, E::k_thresh, "threshold", "SC THRESHOLD: how loud a sidechain hit must be to trigger.");
+    knob(gateAtk, E::k_gateatk, "gateatk", "GATE ATTACK: fade-in of each gate step.");
+    knob(gateRel, E::k_gaterel, "gaterel", "GATE RELEASE: fade-out of each gate step.");
+    knob(output, E::k_output, "output", "OUTPUT level after MANNA.");
+    knob(cDepth, C::k_depth, "depth", "DEPTH: how deep MANNA ducks.");
+    knob(cLow, C::k_low, "low", "LOW DEPTH: duck depth below the crossover.");
+    knob(cHigh, C::k_high, "high", "HIGH DEPTH: duck depth above the crossover.");
+    offset.bipolar = true; output.bipolar = true;
+    for (auto* k : {&depth, &gateAtk, &gateRel, &cDepth}) k->valueOnCap = ArtKnob::ValueOnCap::Always;
+    for (auto* k : {&cLow, &cHigh}) k->valueOnCap = ArtKnob::ValueOnCap::Hover;
 
-    bAtt.push_back(std::make_unique<BA>(proc.apvts, "sololow", soloLow));
-    bAtt.push_back(std::make_unique<BA>(proc.apvts, "preduck", preDuck));
-    bAtt.push_back(std::make_unique<BA>(proc.apvts, "autogain", autoGain));
-    bAtt.push_back(std::make_unique<BA>(proc.apvts, "kickfocus", kickFocus));
-    autoGain.setTooltip("Keeps level consistent and never louder than the dry signal's peak.");
+    std::pair<ArtKnob*, Rectangle<float>> pillMap[] = {{&low, E::pill_low}, {&high, E::pill_high}, {&xover, E::pill_xover},
+                                                       {&length, E::pill_length}, {&offset, E::pill_offset}, {&thresh, E::pill_thresh}};
+    for (auto& [k, r] : pillMap) {
+        pills.push_back(std::make_unique<ValueText>(*k));
+        content.addAndMakeVisible(*pills.back());
+        pills.back()->setBounds(snap(r));
+        k->onValueChange = [v = pills.back().get()] { v->repaint(); };
+    }
+    content.addAndMakeVisible(outValue);
+    outValue.setBounds(snap(E::outvalue)); outValue.fontScale = 0.68f;
+    output.onValueChange = [this] { outValue.repaint(); };
 
-    divisionBox.addItemList(divisionNames(), 1);
-    cAtt.push_back(std::make_unique<CA>(proc.apvts, "division", divisionBox));
-    gateDivBox.addItemList(divisionNames(), 1);
-    cAtt.push_back(std::make_unique<CA>(proc.apvts, "gatediv", gateDivBox));
-    for (int i = 0; i < manna::kNumPresets; ++i) presetBox.addItem(manna::factoryPreset(i).name, i + 1);
-    presetBox.setSelectedId(proc.getCurrentProgram() + 1, dontSendNotification);
+    auto toggle = [this](LedToggle& t, Rectangle<float> r, Point<float> led, const char* id, const char* tip) {
+        t.led = led; t.setTooltip(tip);
+        bAtt.push_back(std::make_unique<BA>(proc.apvts, id, t));
+        content.addAndMakeVisible(t); t.setBounds(snap(r));
+    };
+    toggle(soloLow, E::tog_sololow, E::led_sololow, "sololow", "SOLO LOW: hear only the low band (to set the crossover).");
+    toggle(preDuck, E::tog_preduck, E::led_preduck, "preduck", "AUTO PRE-DUCK: starts the duck a few ms early so the kick hits clean.");
+    toggle(kickFocus, E::tog_kickfocus, E::led_kickfocus, "kickfocus", "KICK FOCUS: the trigger listens only to the kick's low end.");
+    toggle(autoGain, E::tog_autogain, E::led_autogain, "autogain", "AUTO GAIN: keeps level consistent, never louder than the dry peak.");
+
+    auto button = [this](ArtButton& b, Rectangle<float> r, ArtButton::Kind kind, const char* tip, std::function<void()> fn) {
+        b.kind = kind; b.setTooltip(tip); b.onClick = std::move(fn);
+        content.addAndMakeVisible(b); b.setBounds(snap(r));
+    };
+    button(autoFit, E::tog_autofit, ArtButton::Kind::AutoFitLed, "AUTO-FIT: listens to the next 4 kicks and fits length and crossover to them.", [this] { proc.startAutoFit(); });
+    autoFit.led = E::led_autofit;
+    button(cAutoFit, C::btn_autofit, ArtButton::Kind::AutoFitGold, "AUTO-FIT: listens to the next 4 kicks and fits length and crossover to them.", [this] { proc.startAutoFit(); });
+    button(presetsBtn, E::combo_presetsBtn, ArtButton::Kind::Plain, "Factory presets", [this] { showPresetMenu(); });
+    button(saveBtn, E::btn_save, ArtButton::Kind::Plain, "Save your own preset to a file", [this] { savePreset(); });
+    button(loadBtn, E::btn_load, ArtButton::Kind::Plain, "Load a preset file", [this] { loadPreset(); });
+    button(viewBtnExp, E::btn_view, ArtButton::Kind::ViewCollapse, "Compact view", [this] { setExpanded(false); });
+    button(viewBtnCmp, C::btn_view, ArtButton::Kind::ViewExpand, "Full view", [this] { setExpanded(true); });
+
+    auto combo = [this](ComboBox& cb, Rectangle<float> r, const char* id, const StringArray& items, bool centred, const char* tip) {
+        cb.addItemList(items, 1); cb.getProperties().set("centred", centred); cb.setTooltip(tip);
+        if (id != nullptr) cAtt.push_back(std::make_unique<CA>(proc.apvts, id, cb));
+        content.addAndMakeVisible(cb); cb.setBounds(snap(r));
+    };
+    combo(modeBox, E::combo_mode, "mode", modeItems(), false, "MODE: Auto Sync follows the sidechain when it plays, tempo when it stops.");
+    combo(divisionBox, E::combo_division, "division", divisionNames(), false, "DIVISION of the tempo-synced pump");
+    modeBox.onChange = [this] { gate.repaint(); };
+    combo(gateDivBox, E::combo_gatediv, "gatediv", divisionNames(), false, "GATE DIVISION: length of each gate step");
+    combo(cModeBox, C::combo_mode, "mode", modeItems(), false, "MODE");
+    combo(cDivisionBox, C::combo_division, "division", divisionNames(), true, "DIVISION");
+    StringArray presetNames;
+    for (int i = 0; i < manna::kNumPresets; ++i) presetNames.add(manna::factoryPreset(i).name);
+    combo(presetBox, E::combo_preset, nullptr, presetNames, false, "Factory presets");
     presetBox.onChange = [this] {
         const int idx = presetBox.getSelectedId() - 1;
-        if (idx >= 0 && idx != proc.getCurrentProgram()) { proc.setCurrentProgram(idx); curve.reload(); gate.repaint(); }
+        if (idx >= 0 && idx != proc.getCurrentProgram()) { proc.setCurrentProgram(idx); scope.reload(); gate.repaint(); }
     };
 
-    kickFit.setTooltip("Plays nothing: listens to the next 4 sidechain kicks and fits the duck length to their tail.");
-    kickFit.onClick = [this] { proc.startAutoFit(); };
-    viewToggle.onClick = [this] { setExpanded(!expanded); };
-    for (auto* l : {&scStatus, &fitStatus}) { l->setFont(labelFont(10.0f, 0.15f)); l->setColour(Label::textColourId, colours::textDim); }
+    content.addAndMakeVisible(scope); scope.setBounds(snap(E::scope));
+    content.addAndMakeVisible(gate); gate.setBounds(snap(E::gatesteps));
+    gate.setTooltip("GATE STEPS (Gate mode): click or drag to paint. Right-click for length.");
+    content.addAndMakeVisible(meterIn); meterIn.setBounds(snap(E::meter_in));
+    content.addAndMakeVisible(meterOut); meterOut.setBounds(snap(E::meter_out));
 
+    syncPresetDisplay();
     expanded = savedExpanded;
     content.expanded = expanded;
     setResizable(true, true);
     applyConstrainer();
     setSize(roundToInt(kBaseW * savedScale), roundToInt((expanded ? kExpandedH : kCompactH) * savedScale));
+    layoutContent();
     startTimerHz(30);
 }
 
@@ -335,14 +442,12 @@ MannaEditor::~MannaEditor() { stopTimer(); setLookAndFeel(nullptr); }
 void MannaEditor::applyConstrainer() {
     const int h = expanded ? kExpandedH : kCompactH;
     constrainer.setFixedAspectRatio((double)kBaseW / (double)h);
-    constrainer.setSizeLimits(roundToInt(kBaseW * 0.7), roundToInt(h * 0.7), roundToInt(kBaseW * 2.5), roundToInt(h * 2.5));
+    constrainer.setSizeLimits(roundToInt(kBaseW * kMinScale), roundToInt(h * kMinScale), roundToInt(kBaseW * kMaxScale), roundToInt(h * kMaxScale));
     setConstrainer(&constrainer);
 }
 
 void MannaEditor::setExpanded(bool e) {
-    expanded = e;
-    proc.uiExpanded = e;
-    content.expanded = e;
+    expanded = e; proc.uiExpanded = e; content.expanded = e;
     const double s = (double)getWidth() / kBaseW;
     applyConstrainer();
     setSize(roundToInt(kBaseW * s), roundToInt((e ? kExpandedH : kCompactH) * s));
@@ -360,75 +465,102 @@ void MannaEditor::resized() {
 }
 
 void MannaEditor::layoutContent() {
-    // ---- compact view (always shown) ----
-    logo.setBounds(8, 0, 180, kCompactH);
-    presetBox.setBounds(200, 12, 236, 26);
-    divisionBox.setBounds(444, 12, 86, 26);
-    kickFit.setBounds(560, 12, 104, 26);
-    fitStatus.setBounds(668, 12, 140, 26);
-    viewToggle.setBounds(818, 12, 52, 26);
-    viewToggle.setButtonText(expanded ? "LESS" : "MORE");
-    depth.setBounds(560, 52, 160, 176);
-    modeList.setBounds(728, 58, 148, 172);
-    scStatus.setBounds(200, 222, 340, 18);
-    scStatus.setJustificationType(Justification::centred);
+    Component* expOnly[] = {&scope, &gate, &depth, &low, &high, &xover, &length, &offset, &thresh, &gateAtk, &gateRel, &output, &soloLow, &preDuck,
+                            &kickFocus, &autoGain, &autoFit, &presetsBtn, &saveBtn, &loadBtn, &viewBtnExp, &presetBox, &gateDivBox, &modeBox,
+                            &divisionBox, &meterIn, &meterOut, &outValue};
+    Component* cmpOnly[] = {&cDepth, &cLow, &cHigh, &cModeBox, &cDivisionBox, &cAutoFit, &viewBtnCmp};
+    for (auto* c : expOnly) c->setVisible(expanded);
+    for (auto& v : pills) v->setVisible(expanded);
+    for (auto* c : cmpOnly) c->setVisible(!expanded);
+}
 
-    // ---- expanded view ----
-    for (Component* c : std::initializer_list<Component*>{&curve, &gate, &low, &high, &xover, &length, &offset, &thresh,
-                                                          &soloLow, &preDuck, &autoGain, &kickFocus, &gateDivBox})
-        c->setVisible(expanded);
-    curve.setBounds(12, 274, 556, 258);
-    gate.setBounds(12, 560, 440, 56);
-    gateDivBox.setBounds(464, 574, 100, 26);
-    const int kx = 590, kw = 90;
-    Slider* row1[] = {&low, &high, &xover};
-    Slider* row2[] = {&length, &offset, &thresh};
-    for (int i = 0; i < 3; ++i) {
-        row1[i]->setBounds(kx + i * kw, 300, kw, 96);
-        row2[i]->setBounds(kx + i * kw, 418, kw, 96);
-    }
-    soloLow.setBounds(600, 530, 130, 26); preDuck.setBounds(735, 530, 130, 26);
-    autoGain.setBounds(600, 566, 130, 26); kickFocus.setBounds(735, 566, 130, 26);
+void MannaEditor::syncPresetDisplay() {
+    lastPreset = proc.getCurrentProgram();
+    presetBox.setSelectedId(lastPreset + 1, dontSendNotification);
+}
 
-    // knob name labels sit just above each knob
-    Slider* all[] = {&depth, &low, &high, &xover, &length, &offset, &thresh};
-    for (size_t i = 0; i < knobLabels.size() && i < 7; ++i) {
-        auto kb = all[i]->getBounds();
-        knobLabels[i]->setBounds(kb.getX(), kb.getY() - (i == 0 ? 8 : 18), kb.getWidth(), 16);
-        knobLabels[i]->setVisible(i == 0 || expanded);
-    }
-    knobLabels[0]->setBounds(depth.getX(), depth.getBottom() - 4, depth.getWidth(), 16);
-    depth.setTextBoxStyle(Slider::TextBoxBelow, false, 0, 0); // value is drawn by the label line below
+void MannaEditor::showPresetMenu() {
+    PopupMenu m;
+    m.addSectionHeader("MANNA PRESETS");
+    for (int i = 0; i < manna::kNumPresets; ++i) m.addItem(i + 1, manna::factoryPreset(i).name, true, i == proc.getCurrentProgram());
+    m.addSeparator();
+    m.addItem(1001, "Save preset...");
+    m.addItem(1002, "Load preset...");
+    m.showMenuAsync(PopupMenu::Options().withTargetComponent(&presetsBtn), [this](int r) {
+        if (r == 1001) savePreset();
+        else if (r == 1002) loadPreset();
+        else if (r > 0) { proc.setCurrentProgram(r - 1); scope.reload(); gate.repaint(); syncPresetDisplay(); }
+    });
+}
+
+static File presetDir() {
+    auto d = File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("316").getChildFile("MANNA Presets");
+    d.createDirectory();
+    return d;
+}
+
+void MannaEditor::savePreset() {
+    chooser = std::make_unique<FileChooser>("Save MANNA preset", presetDir().getChildFile("My Preset.mannapreset"), "*.mannapreset");
+    chooser->launchAsync(FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+                         [this](const FileChooser& fc) {
+        auto f = fc.getResult();
+        if (f == File()) return;
+        f = f.withFileExtension("mannapreset");
+        MemoryBlock m; proc.getStateInformation(m);
+        if (auto xml = AudioProcessor::getXmlFromBinary(m.getData(), (int)m.getSize())) {
+            xml->removeAttribute("uiScale"); xml->removeAttribute("uiExpanded");
+            xml->writeTo(f);
+            presetBox.setText(f.getFileNameWithoutExtension(), dontSendNotification);
+        }
+    });
+}
+
+void MannaEditor::loadPreset() {
+    chooser = std::make_unique<FileChooser>("Load MANNA preset", presetDir(), "*.mannapreset");
+    chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this](const FileChooser& fc) {
+        auto f = fc.getResult();
+        if (!f.existsAsFile()) return;
+        auto xml = parseXML(f);
+        if (xml == nullptr || !xml->hasTagName(proc.apvts.state.getType())) return;
+        const double keepScale = proc.uiScale; const bool keepExpanded = proc.uiExpanded;
+        MemoryBlock m; AudioProcessor::copyXmlToBinary(*xml, m);
+        proc.setStateInformation(m.getData(), (int)m.getSize());
+        proc.uiScale = keepScale; proc.uiExpanded = keepExpanded;
+        scope.reload(); gate.repaint();
+        lastPreset = proc.getCurrentProgram();
+        presetBox.setText(f.getFileNameWithoutExtension(), dontSendNotification);
+    });
 }
 
 void MannaEditor::timerCallback() {
     animTime += 1.0f / 30.0f;
     // Drain the lock-free visual FIFO (single consumer = this timer)
-    manna::VisualFrame f; int count = 0; float sc = 0, out = 0, gain = 1;
+    manna::VisualFrame f; int count = 0; float gain = 1.0f, pin = 0.0f, pout = 0.0f;
+    const float outGain = Decibels::decibelsToGain((float)output.getValue());
     while (proc.engine().popVisual(f)) {
-        aSc = jmax(aSc, f.scPeak); aOut = jmax(aOut, f.outPeak); aGain = jmin(aGain, f.gainLow);
-        if (++agg >= 3) { curve.pushFrame(aSc, aOut, aGain); agg = 0; aSc = aOut = 0; aGain = 1; }
-        sc = f.scPeak; out = f.outPeak; gain = f.gainLow; ++count;
+        aIn = jmax(aIn, f.inPeak); aSc = jmax(aSc, f.scPeak); aOut = jmax(aOut, f.outPeak * outGain);
+        if (++agg >= 3) { scope.pushFrame(aIn, aSc, aOut); agg = 0; aIn = aSc = aOut = 0; }
+        pin = jmax(pin, f.inPeak); pout = jmax(pout, f.outPeak * outGain);
+        gain = jmin(gain, f.gainLow); ++count;
     }
-    ignoreUnused(sc, out);
-    if (count > 0) duckDisplay = 1.0f - gain;
-    else duckDisplay *= 0.9f;
-    logo.setLevel(jlimit(0.0f, 1.0f, duckDisplay), animTime);
-    if (expanded) curve.repaint();
+    if (count > 0) duckDisplay = 1.0f - gain; else duckDisplay *= 0.9f;
+    const float breath = jlimit(0.0f, 1.0f, duckDisplay);
 
-    // Depth readout + status lines
-    knobLabels[0]->setText("DEPTH  " + String(roundToInt(depth.getValue() * 100.0)) + " %", dontSendNotification);
-    scStatus.setText(proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN  -  SYNCED TO TEMPO", dontSendNotification);
     manna::AutoFitResult r;
     if (proc.pollAutoFitAndApply(r))
-        fitStatus.setText("FIT " + String(roundToInt(r.decayMs)) + " ms" + (r.fundamentalHz > 0 ? "  /  " + String(roundToInt(r.suggestedCrossoverHz)) + " Hz" : String()), dontSendNotification);
-    kickFit.setButtonText(proc.autoFitBusy() ? "LISTENING" : "KICK FIT");
-    kickFit.setToggleState(proc.autoFitBusy(), dontSendNotification);
-    if (proc.getCurrentProgram() != lastPreset) {
-        lastPreset = proc.getCurrentProgram();
-        presetBox.setSelectedId(lastPreset + 1, dontSendNotification);
-        curve.reload(); gate.repaint();
-    }
-    modeList.repaint();
-    if (expanded) gate.repaint();
+        fitText = "FIT " + String(roundToInt(r.decayMs)) + " ms" + (r.fundamentalHz > 0 ? "  -  KICK " + String(roundToInt(r.fundamentalHz)) + " Hz" : String());
+    const bool busy = proc.autoFitBusy();
+    for (auto* b : {&autoFit, &cAutoFit})
+        if (b->busy != busy || busy) { b->busy = busy; b->time = animTime; b->repaint(); }
+
+    if (proc.getCurrentProgram() != lastPreset) { syncPresetDisplay(); scope.reload(); gate.repaint(); }
+
+    if (expanded) {
+        meterIn.push(pin); meterOut.push(pout);
+        meterIn.repaint(); meterOut.repaint();
+        scope.status = (busy ? String("LISTENING FOR KICKS...") : fitText) + (fitText.isNotEmpty() || busy ? "   " : "")
+                     + (proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO");
+        scope.repaint();
+        if (std::abs(depth.breath - breath) > 0.01f) { depth.breath = breath; depth.repaint(); }
+    } else if (std::abs(cDepth.breath - breath) > 0.01f) { cDepth.breath = breath; cDepth.repaint(); }
 }

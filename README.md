@@ -1,4 +1,4 @@
-# MANNA 0.9 (316) - free sidechain shaper + gate, VST3 + AU
+# MANNA 0.10 (316) - free sidechain shaper + gate, VST3 + AU
 
 Free 316 sidechain volume shaper + trance gate. This folder is the framework-free
 C++17 audio engine (src/), the thin JUCE 8 plugin layer + UI (plugin/), tests, and CI (.github/).
@@ -30,3 +30,10 @@ The JUCE 8 / shared-316-core adapter maps AudioPlayHead -> TransportInfo,
 MIDI note-ons -> trigger offsets, APVTS params -> EngineParams atomics, and
 Auto-Fit results -> the saved Length/Crossover parameters. Threading contract
 is documented at the top of src/MannaEngine.h.
+
+## UI on Caleb's painted art (0.10)
+- Source art (not in git): project files `art/manna/MANNA-UI-final-expanded.png` / `-compact.png` -> copy to `art/src-expanded.png` / `art/src-compact.png`.
+- `python3 tools/clean_art.py` removes the painted values (knob pointers/arcs, value text, scope traces, gate steps, meters, LEDs)
+  and writes `plugin/art/bg_*.jpg` + `plugin/ArtLayout.h` (the exact control geometry the editor uses).
+- The editor draws every live value on top; background is resampled once per window size, so it is sharp at 65-150% and cheap to repaint.
+- Fonts (OFL): Cinzel SemiBold, Montserrat SemiBold in `plugin/fonts/`.

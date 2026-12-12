@@ -31,9 +31,13 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"kickfocus", 1}, "Kick Focus", d.kickFocus));
     l.add(std::make_unique<AudioParameterInt>(ParameterID{"gatesteps", 1}, "Gate Steps", 1, 16, 16));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"gatediv", 1}, "Gate Division", mannaui::divisionNames(), (int)manna::Division::Sixteenth));
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gateatk", 1}, "Gate Attack", NormalisableRange<float>(0.f, 50.f, 0.1f, 0.5f), 1.f));
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gaterel", 1}, "Gate Release", NormalisableRange<float>(0.f, 300.f, 0.1f, 0.5f), 10.f));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gateatk", 1}, "Gate Attack", NormalisableRange<float>(0.f, 50.f, 0.1f, 0.5f), 1.f,
+          AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v, int) { return String(v, v < 10.f ? 1 : 0) + " ms"; })));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gaterel", 1}, "Gate Release", NormalisableRange<float>(0.f, 300.f, 0.1f, 0.5f), 10.f,
+          AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction([](float v, int) { return String(v, v < 10.f ? 1 : 0) + " ms"; })));
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"autogain", 1}, "Auto Gain", true));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"output", 1}, "Output", NormalisableRange<float>(-24.f, 12.f, 0.1f), 0.f,
+          AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v, int) { return (v > 0.04f ? "+" : "") + String(v, 1) + " dB"; })));
     return l;
 }
 
@@ -48,7 +52,7 @@ MannaProcessor::MannaProcessor()
     pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
     pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
     pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
-    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output");
     const auto& d = manna::factoryPreset(1);
     curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
     curveTension = d.curve.tension;
@@ -70,6 +74,8 @@ bool MannaProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
 
 void MannaProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     eng.prepare(sampleRate, samplesPerBlock, getMainBusNumOutputChannels());
+    outSmoother.prepare(sampleRate, 20.0);
+    outSmoother.reset(juce::Decibels::decibelsToGain(pOutput->load()));
     setLatencySamples(0);
 }
 
@@ -131,6 +137,15 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     const int useCh = juce::jmin(2, nch);
     for (int c = 0; c < useCh; ++c) io[c] = mainIn.getWritePointer(c);
     eng.process(io, useCh, nsc > 0 ? scPtrs : nullptr, nsc, n, tr, midiOffsets.data(), numTrig);
+
+    // Output level (smoothed per sample, so the result does not depend on block size).
+    const float target = juce::Decibels::decibelsToGain(pOutput->load(std::memory_order_relaxed));
+    if (std::abs(target - 1.0f) < 1.0e-7f && std::abs(outSmoother.current() - 1.0f) < 1.0e-7f) return; // 0 dB: bit-transparent, no work
+    for (int i = 0; i < n; ++i) {
+        float g = outSmoother.process(target);
+        if (std::abs(g - target) < 1.0e-6f) { outSmoother.reset(target); g = target; }
+        for (int c = 0; c < useCh; ++c) io[c][i] *= g;
+    }
 }
 
 // ---------------- curve / gate / presets (message thread) ----------------
