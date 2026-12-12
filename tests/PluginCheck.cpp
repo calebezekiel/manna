@@ -46,6 +46,14 @@ static AudioBuffer<float> render(MannaProcessor& p, const Signals& s, int block,
     return out;
 }
 
+
+struct TestPlayHead : public AudioPlayHead {
+    double ppq = 0, bpm = 120;
+    Optional<PositionInfo> getPosition() const override {
+        PositionInfo i; i.setBpm(bpm); i.setPpqPosition(ppq); i.setIsPlaying(true); return i;
+    }
+};
+
 static std::unique_ptr<MannaProcessor> makeProc(double fs, int block) {
     auto p = std::make_unique<MannaProcessor>();
     AudioProcessor::BusesLayout l;
@@ -155,6 +163,41 @@ int main(int argc, char** argv) {
         auto oc = render(*c, sig, 512), od = render(*d, sig, 512);
         float diff = 0; for (int i = 0; i < oc.getNumSamples(); ++i) diff = jmax(diff, std::abs(oc.getSample(0, i) - od.getSample(0, i)));
         check(diff == 0.0f, "State round trip: restored plugin sounds identical", "max diff " + String(diff));
+    }
+
+
+    // 4b. COVENANT link through the real plugin: kick-track MANNA (Send) ducks bass-track MANNA (Listen), no routing
+    {
+        const double fs = 48000; const int B = 512;
+        auto snd = makeProc(fs, B), lis = makeProc(fs, B);
+        auto setMode = [](MannaProcessor& p, int idx) { auto* m = p.apvts.getParameter("mode"); m->setValueNotifyingHost(m->convertTo0to1((float)idx)); };
+        setMode(*snd, 6); setMode(*lis, 5);
+        snd->prepareToPlay(fs, B); lis->prepareToPlay(fs, B); // latency is (re)reported on prepare and on mode change
+        const int L = lis->getLatencySamples();
+        check(L == lis->engine().linkLatencySamples() && L > 0 && snd->getLatencySamples() == 0, "COVENANT Listen reports its latency to the host (Send reports 0)",
+              String(L) + " samples (" + String(L * 1000.0 / fs, 1) + " ms)");
+        TestPlayHead ph; snd->setPlayHead(&ph); lis->setPlayHead(&ph);
+        auto sig = makeSignals(fs, 6.0);
+        const int n = sig.music.getNumSamples();
+        AudioBuffer<float> kOut(2, n), bOut(2, n), io(4, B); MidiBuffer midi;
+        for (int pos = 0; pos < n; pos += B) {
+            const int len = jmin(B, n - pos); ph.ppq = pos * ph.bpm / 60.0 / fs;
+            io.setSize(4, len, false, false, true); io.clear();
+            for (int c = 0; c < 2; ++c) io.copyFrom(c, 0, sig.kick, c, pos, len);
+            snd->processBlock(io, midi); for (int c = 0; c < 2; ++c) kOut.copyFrom(c, pos, io, c, 0, len);
+            io.clear(); for (int c = 0; c < 2; ++c) io.copyFrom(c, 0, sig.music, c, pos, len);
+            lis->processBlock(io, midi); for (int c = 0; c < 2; ++c) bOut.copyFrom(c, pos, io, c, 0, len);
+        }
+        bool same = true; for (int i = 0; i < n; ++i) if (kOut.getSample(0, i) != sig.kick.getSample(0, i)) { same = false; break; }
+        check(same, "COVENANT Send: kick track passes bit-transparent");
+        double inDuck = 0, between = 0; int cnt = 0;
+        for (double t = 1.0; t < 5.5; t += 0.5) {
+            const int a = (int)((t + 0.005) * fs) + L, b = (int)((t + 0.30) * fs) + L;
+            inDuck += bOut.getRMSLevel(0, a, (int)(0.02 * fs)); between += bOut.getRMSLevel(0, b, (int)(0.02 * fs)); ++cnt;
+        }
+        const float duckDb = Decibels::gainToDecibels((float)(inDuck / jmax(1e-9, between)));
+        check(duckDb < -10.0f, "COVENANT: bass ducks on every kick with no sidechain routing", String(duckDb, 1) + " dB at the kicks vs between");
+        snd->setPlayHead(nullptr); lis->setPlayHead(nullptr);
     }
 
     // 4. Editor: compact + expanded, resizable with fixed aspect, size persisted; screenshots

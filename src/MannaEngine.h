@@ -35,12 +35,16 @@
 #include "SpscFifo.h"
 #include "TriggerDetector.h"
 #include "Spectral.h"
+#include "LinkBus.h"
+#include <vector>
 
 namespace manna {
 
 constexpr int kMaxChannels = 8;
 
-enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4 };
+// LinkListen: ducks to kicks published over the COVENANT link (no routing; adds linkLatencySamples()).
+// LinkSend: passes audio untouched and publishes the kicks it hears to the link.
+enum class Mode : int { Sync = 0, Sidechain = 1, Midi = 2, Auto = 3, Gate = 4, LinkListen = 5, LinkSend = 6 };
 enum class Division : int { Quarter = 0, Eighth, Sixteenth, DottedEighth, Half, Bar, ThirtySecond };
 
 double divisionBeats(Division d) noexcept;
@@ -108,6 +112,11 @@ public:
     float preDuckMsInUse() const noexcept { return lastPreDuckMs; }
     float spectralWeight(int band) const noexcept { return kickSpec.weight(band); }
     int spectralHits() const noexcept { return kickSpec.hitsLearned(); }
+    // COVENANT link
+    int linkLatencySamples() const noexcept { return linkLatency; }   // reported only in LinkListen mode
+    void setLinkBus(LinkBus* b) noexcept { bus = b ? b : &LinkBus::shared(); } // tests use a private bus
+    LinkBus& linkBus() const noexcept { return *bus; }
+    int linkHitsReceived() const noexcept { return linkHits; }
 
 private:
     void recoverIfNonFinite() noexcept;
@@ -121,6 +130,14 @@ private:
     KickSpectrum kickSpec;
     OnePoleSmoother gBand[kSpecBands];
     float specMix = 0.0f;
+    // COVENANT link state
+    LinkBus* bus = &LinkBus::shared();
+    int linkLatency = 1024, dlyPos = 0, linkHits = 0;
+    std::vector<float> dly;                 // kMaxChannels * linkLatency, allocated in prepare()
+    uint64_t linkNext = 0;
+    double pendPpq[32] {}; int pendCount = 0;
+    double lastBlockPpq = -1.0e18, linkSince = 0.0;
+    bool wasListen = false;
     bool specPrimed = false;
     AttackReleaseSmoother gate;
     SpscFifo<VisualFrame, 1024> visuals;

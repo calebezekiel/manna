@@ -12,10 +12,11 @@
 #include "Presets.h"
 #include "Smoother.h"
 
-class MannaProcessor : public juce::AudioProcessor {
+class MannaProcessor : public juce::AudioProcessor, private juce::AsyncUpdater,
+                       private juce::AudioProcessorValueTreeState::Listener {
 public:
     MannaProcessor();
-    ~MannaProcessor() override = default;
+    ~MannaProcessor() override;
 
     // AudioProcessor
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
@@ -58,6 +59,10 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
+    // COVENANT Listen reports its link latency to the host; other modes report 0.
+    void updateLatency();
+    void handleAsyncUpdate() override { updateLatency(); }
+    void parameterChanged(const juce::String&, float) override { triggerAsyncUpdate(); }
     void pushCurveToEngine();
     void syncGatePatternToEngine() { eng.params().gatePattern.store(static_cast<uint32_t>(gatePattern.load())); }
 
@@ -84,14 +89,16 @@ private:
 
 // Mode choice order in the UI/parameter (differs from engine enum order on purpose: AUTO first).
 namespace mannaui {
-inline const juce::StringArray& modeNames() { static juce::StringArray a{"AUTO SYNC", "SIDECHAIN", "MIDI", "SYNC", "GATE"}; return a; }
+inline const juce::StringArray& modeNames() { static juce::StringArray a{"AUTO SYNC", "SIDECHAIN", "MIDI", "SYNC", "GATE", "COVENANT LISTEN", "COVENANT SEND"}; return a; }
 inline manna::Mode modeFromIndex(int i) {
-    static const manna::Mode m[] = {manna::Mode::Auto, manna::Mode::Sidechain, manna::Mode::Midi, manna::Mode::Sync, manna::Mode::Gate};
-    return m[juce::jlimit(0, 4, i)];
+    static const manna::Mode m[] = {manna::Mode::Auto, manna::Mode::Sidechain, manna::Mode::Midi, manna::Mode::Sync, manna::Mode::Gate,
+                                    manna::Mode::LinkListen, manna::Mode::LinkSend};
+    return m[juce::jlimit(0, 6, i)];
 }
 inline int indexFromMode(manna::Mode m) {
     switch (m) { case manna::Mode::Auto: return 0; case manna::Mode::Sidechain: return 1; case manna::Mode::Midi: return 2;
-                 case manna::Mode::Sync: return 3; case manna::Mode::Gate: return 4; }
+                 case manna::Mode::Sync: return 3; case manna::Mode::Gate: return 4;
+                 case manna::Mode::LinkListen: return 5; case manna::Mode::LinkSend: return 6; }
     return 0;
 }
 inline const juce::StringArray& divisionNames() { static juce::StringArray a{"1/4", "1/8", "1/16", "1/8D", "1/2", "1 BAR", "1/32"}; return a; }

@@ -1,4 +1,5 @@
 #include "MannaEngine.h"
+#include <algorithm>
 #include <cmath>
 
 namespace manna {
@@ -30,8 +31,12 @@ MannaEngine::MannaEngine() {
     prepare(48000.0, 512, 2);
 }
 
-void MannaEngine::prepare(double sampleRate, int /*maxBlockSize*/, int /*numChannels*/) noexcept {
+void MannaEngine::prepare(double sampleRate, int maxBlockSize, int /*numChannels*/) noexcept {
     sr = sampleRate > 1000.0 ? sampleRate : 48000.0;
+    // Link listener latency: one host block + 10 ms, so every hit is published before its audio is due.
+    const int blk = maxBlockSize > 0 ? (maxBlockSize < 8192 ? maxBlockSize : 8192) : 512;
+    linkLatency = blk + static_cast<int>(0.010 * sr + 0.5);
+    dly.assign(static_cast<size_t>(kMaxChannels) * static_cast<size_t>(linkLatency), 0.0f);
     for (auto& x : xover) x.prepare(sr);
     for (auto& x : specSplit) x.prepare(sr);
     kickSpec.prepare(sr);
@@ -69,6 +74,8 @@ void MannaEngine::reset() noexcept {
         specMix = (p.spectral.load() && !p.soloLow.load() && (dl > 0.0f || dh > 0.0f)) ? 1.0f : 0.0f;
     }
     visCount = 0; visIn = visSc = visOut = 0;
+    std::fill(dly.begin(), dly.end(), 0.0f); dlyPos = 0; pendCount = 0; lastBlockPpq = -1.0e18; wasListen = false;
+    linkNext = bus->end(); linkHits = 0; linkSince = 0.0;
     agMsIn = agMsOut = agPkIn = agPkOut = 0; agTarget = agGain = 1; sampleCounter = 0; agHoldIn = agHoldOut = 0; agWarm = 0; silentRun = 0;
 }
 
@@ -142,7 +149,7 @@ void MannaEngine::process(float* const* io, int numChannels,
     const float autoPre = p.autoPreDuck.load(std::memory_order_relaxed) ? 3.0f * clampf(dLow * 2.0f, 0.f, 1.f) : 0.0f;
     const float preMs = autoPre + clampf(p.userOffsetMs.load(std::memory_order_relaxed), -20.f, 20.f);
     lastPreDuckMs = preMs;
-    const double offsetBeats = preMs * 0.001 / secPerBeat;
+    const double offsetBeatsBase = preMs * 0.001 / secPerBeat;
 
     // Gate
     const uint32_t gPattern = p.gatePattern.load(std::memory_order_relaxed);
@@ -165,6 +172,68 @@ void MannaEngine::process(float* const* io, int numChannels,
     const bool useSc = (mode == Mode::Sidechain || mode == Mode::Auto);
     const bool useMidi = (mode == Mode::Midi || mode == Mode::Auto);
     const float gateTarget = (mode == Mode::Gate) ? 1.0f : 0.0f;
+    const bool listen = mode == Mode::LinkListen, send = mode == Mode::LinkSend;
+
+    // ---- COVENANT send: pass audio untouched, publish the kicks this track plays ----
+    if (send) {
+        bus->senderAlive();
+        constexpr double kDetectorDelaySec = 0.001; // onset detector fires ~1 ms after the transient
+        float pk = 0.f;
+        for (int i = 0; i < n; ++i) {
+            float s = 0.f;
+            for (int c = 0; c < nch; ++c) s += io[c][i];
+            s *= nch > 0 ? 1.0f / static_cast<float>(nch) : 0.0f;
+            const float as = std::fabs(s); if (as > pk) pk = as; if (as > visSc) visSc = as;
+            if (detector.process(s) && tr.playing)
+                bus->publish(beatPos + i * beatInc - kDetectorDelaySec / secPerBeat, as);
+            if (++visCount >= 64) { visuals.push({visSc, visSc, visSc, 1.0f}); visCount = 0; visSc = 0.f; }
+        }
+        beatPos += n * beatInc;
+        sampleCounter += static_cast<uint64_t>(n);
+        if (!detector.finite()) detector.reset(); else detector.flush();
+        return;
+    }
+
+    // ---- COVENANT listen: collect hits, schedule them on the delayed timeline ----
+    int linkIdx[32]; int linkLate[32]; int numLink = 0;
+    if (listen) {
+        bus->listenerAlive();
+        const double now = LinkBus::nowSec();
+        if (!wasListen) { // just switched on: take hits from the last 250 ms (sender may have run first)
+            std::fill(dly.begin(), dly.end(), 0.0f); dlyPos = 0; pendCount = 0;
+            const uint64_t e = bus->end(); linkNext = e > LinkBus::kSize ? e - LinkBus::kSize : 0; linkSince = now - 0.25; wasListen = true;
+        }
+        if (tr.playing && beatPos < lastBlockPpq - 1.0e-6) pendCount = 0; // loop/jump: drop scheduled hits
+        lastBlockPpq = beatPos;
+        const uint64_t endIdx = bus->end();
+        uint64_t idx = endIdx > LinkBus::kSize && linkNext < endIdx - LinkBus::kSize ? endIdx - LinkBus::kSize : linkNext;
+        for (; idx < endIdx; ++idx) {
+            LinkHit h;
+            if (!bus->read(idx, h) || now - h.wallSec > 2.0 || h.wallSec < linkSince || pendCount >= 32) continue;
+            pendPpq[pendCount++] = h.ppq; ++linkHits;
+        }
+        linkNext = endIdx;
+        if (tr.playing) {
+            const double preSamples = preMs * 0.001 * sr;
+            int w = 0;
+            for (int k = 0; k < pendCount; ++k) {
+                const double fi = (pendPpq[k] - beatPos) / beatInc + linkLatency - preSamples;
+                const double fr = std::floor(fi + 0.5); // nearest sample: stable for every block size
+                if (fr < static_cast<double>(n)) {
+                    if (numLink < 32 && fi > -0.5 * sr) { // older than 0.5 s late: ignore
+                        const int at = fr <= 0.0 ? 0 : static_cast<int>(fr);
+                        linkIdx[numLink] = at < n ? at : n - 1; linkLate[numLink] = fr < 0.0 ? static_cast<int>(-fr) : 0; ++numLink;
+                    }
+                } else pendPpq[w++] = pendPpq[k]; // still in the future
+            }
+            pendCount = w;
+            for (int a = 1; a < numLink; ++a) // insertion sort by index (tiny)
+                for (int b = a; b > 0 && linkIdx[b] < linkIdx[b - 1]; --b) { std::swap(linkIdx[b], linkIdx[b - 1]); std::swap(linkLate[b], linkLate[b - 1]); }
+        } else pendCount = 0;
+    } else if (wasListen) wasListen = false;
+    // the listener's audio (and its grid) runs linkLatency samples behind the host timeline
+    const double gridShift = listen ? linkLatency * beatInc : 0.0;
+    const double offsetBeats = offsetBeatsBase - gridShift;
 
     // ---- Silence detection (-120 dBFS) ----
     constexpr float kSilence = 1.0e-6f;
@@ -177,7 +246,7 @@ void MannaEngine::process(float* const* io, int numChannels,
     // silence, and this keeps output identical for every host block size on real material.
     const bool blockSilent = inPeak < kSilence && !scActive && numTrig == 0;
     silentRun = blockSilent ? silentRun + n : 0;
-    if (blockSilent && silentRun >= silenceHoldSamples) {
+    if (blockSilent && silentRun >= silenceHoldSamples + (listen ? linkLatency : 0)) {
         // Fast path: nothing to shape. Advance clocks, let state rest, snap
         // smoothers to the end-of-block target (inaudible: the signal is silent).
         beatPos += n * beatInc;
@@ -189,7 +258,7 @@ void MannaEngine::process(float* const* io, int numChannels,
         kickSpec.resetFilters();
         specMix = specTarget;
         const float tm = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
-                       : (mode == Mode::Auto && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+                       : ((mode == Mode::Auto || mode == Mode::LinkListen) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         trigMix = tm; gateMix = gateTarget; splitMix = splitTarget;
         double cyc = (beatPos + offsetBeats) / divBeats;
         const float ph = static_cast<float>((cyc - std::floor(cyc)) / lenOverDiv);
@@ -210,8 +279,17 @@ void MannaEngine::process(float* const* io, int numChannels,
     }
 
     // ---- Main per-sample loop ----
-    int ti = 0;
+    int ti = 0, li = 0;
+    const size_t L = static_cast<size_t>(linkLatency);
     for (int i = 0; i < n; ++i) {
+        // 0. Link listener: audio runs linkLatency samples late (reported to the host)
+        if (listen) {
+            for (int c = 0; c < nch; ++c) {
+                float& d = dly[static_cast<size_t>(c) * L + static_cast<size_t>(dlyPos)];
+                const float in = io[c][i]; io[c][i] = d; d = in;
+            }
+            if (++dlyPos >= linkLatency) dlyPos = 0;
+        }
         // 1. Triggers (sample accurate)
         bool fire = false, onset = false;
         float scMono = 0.f;
@@ -222,7 +300,9 @@ void MannaEngine::process(float* const* io, int numChannels,
             if (detector.process(scMono)) { onset = true; sinceAnyHit = 0; if (useSc) fire = true; }
         }
         while (ti < numTrig && trig[ti] <= i) { sinceAnyHit = 0; if (useMidi) fire = true; ++ti; }
-        if (fire) sinceTrigger = 0;
+        int late = 0;
+        while (li < numLink && linkIdx[li] <= i) { sinceAnyHit = 0; fire = true; late = linkLate[li] > late ? linkLate[li] : late; visSc = 0.9f; ++li; }
+        if (fire) sinceTrigger = late;
 
         // 2. Envelope sources
         // +1e-9 beat (~0.5 us): keeps sample-exact boundaries on the same side regardless of
@@ -239,7 +319,7 @@ void MannaEngine::process(float* const* io, int numChannels,
 
         // 3. Source selection with click-free crossfades (AUTO = seamless switch)
         const float tmTarget = (mode == Mode::Sidechain || mode == Mode::Midi) ? 1.f
-                             : (mode == Mode::Auto && sinceAnyHit < presenceHold) ? 1.f : 0.f;
+                             : ((mode == Mode::Auto || mode == Mode::LinkListen) && sinceAnyHit < presenceHold) ? 1.f : 0.f;
         if (trigMix < tmTarget) { trigMix += mixStep; if (trigMix > tmTarget) trigMix = tmTarget; }
         else if (trigMix > tmTarget) { trigMix -= mixStep; if (trigMix < tmTarget) trigMix = tmTarget; }
         if (gateMix < gateTarget) { gateMix += mixStep; if (gateMix > gateTarget) gateMix = gateTarget; }

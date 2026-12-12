@@ -37,3 +37,12 @@ is documented at the top of src/MannaEngine.h.
   and writes `plugin/art/bg_*.jpg` + `plugin/ArtLayout.h` (the exact control geometry the editor uses).
 - The editor draws every live value on top; background is resampled once per window size, so it is sharp at 65-150% and cheap to repaint.
 - Fonts (OFL): Cinzel SemiBold, Montserrat SemiBold in `plugin/fonts/`.
+
+## 0.10 features
+- **SPECTRAL** (switch above the scope): 4-band phase-compensated split (80/200/2500 Hz). Each band ducks by how much of
+  it the kick uses, learned from the sidechain at every hit; without a sidechain a kick-shaped default is used.
+  Sub ducks >= 11 dB while mids move <= 3 dB (tests). ~0.5% of a core.
+- **COVENANT link (no sidechain routing)**: MODE = Covenant Send on the kick track (audio untouched, publishes kicks with
+  their timeline position), Covenant Listen on the bass. Listen reports one block + 10 ms latency so every kick is
+  published before its audio is due, whatever track order or thread the host uses; host delay compensation keeps the mix
+  aligned. Needs transport playing; all instances must be in one host process (normal for Ableton, Logic, FL, Cubase).

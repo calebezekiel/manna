@@ -34,7 +34,7 @@ Rectangle<int> knobBounds(const mannaart::Knob& k) {
     const float R = k.arcR + jmax(4.0f, (k.arcR - k.rimR) * 0.9f);
     return snap(Rectangle<float>(k.cx - R, k.cy - R, 2 * R, 2 * R));
 }
-const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate"}; return a; }
+const StringArray& modeItems() { static StringArray a{"Auto Sync", "Sidechain", "MIDI", "Sync", "Gate", "Covenant Listen", "Covenant Send"}; return a; }
 float levelNorm(float peak) { // -48..0 dBFS -> 0..1
     const float db = 20.0f * std::log10(jmax(1.0e-5f, peak));
     return jlimit(0.0f, 1.0f, (db + 48.0f) / 48.0f);
@@ -424,7 +424,8 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
         if (id != nullptr) cAtt.push_back(std::make_unique<CA>(proc.apvts, id, cb));
         content.addAndMakeVisible(cb); cb.setBounds(snap(r));
     };
-    combo(modeBox, E::combo_mode, "mode", modeItems(), false, "MODE: Auto Sync follows the sidechain when it plays, tempo when it stops.");
+    combo(modeBox, E::combo_mode, "mode", modeItems(), false, "MODE: Auto Sync follows the sidechain when it plays, tempo when it stops. "
+          "Covenant: put a MANNA on your kick in Covenant Send and this one in Covenant Listen - no sidechain routing.");
     combo(divisionBox, E::combo_division, "division", divisionNames(), false, "DIVISION of the tempo-synced pump");
     modeBox.onChange = [this] { gate.repaint(); };
     combo(gateDivBox, E::combo_gatediv, "gatediv", divisionNames(), false, "GATE DIVISION: length of each gate step");
@@ -575,8 +576,13 @@ void MannaEditor::timerCallback() {
     if (expanded) {
         meterIn.push(pin); meterOut.push(pout);
         meterIn.repaint(); meterOut.repaint();
-        scope.status = (busy ? String("LISTENING FOR KICKS...") : fitText) + (fitText.isNotEmpty() || busy ? "   " : "")
-                     + (proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO");
+        const int modeIdx = roundToInt(proc.apvts.getRawParameterValue("mode")->load());
+        const auto& bus = proc.engine().linkBus();
+        String link;
+        if (modeIdx == 5) link = bus.hasSender() ? "COVENANT: KICK LINKED" : "COVENANT: NO KICK YET - set MANNA on your kick to Covenant Send, press play";
+        else if (modeIdx == 6) link = String("COVENANT: SENDING KICKS") + (bus.hasListener() ? " - LINKED" : " - set MANNA on your bass to Covenant Listen");
+        else link = proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO";
+        scope.status = (busy ? String("LISTENING FOR KICKS...") : fitText) + (fitText.isNotEmpty() || busy ? "   " : "") + link;
         scope.repaint();
         if (std::abs(depth.breath - breath) > 0.01f) { depth.breath = breath; depth.repaint(); }
     } else if (std::abs(cDepth.breath - breath) > 0.01f) { cDepth.breath = breath; cDepth.repaint(); }

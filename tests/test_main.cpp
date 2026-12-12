@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 #include <random>
 #include <string>
@@ -569,11 +570,100 @@ static void testSpectral() {
     }
 }
 
+// Runs a kick-track sender and a bass-track listener block by block over one private link bus.
+struct LinkRun { std::vector<float> kickOut, bassOut, gL; int latency = 0; int hits = 0; };
+static LinkRun runLink(int block, bool listenerFirst, double sec = 6.0, double loopAt = -1.0) {
+    const double fs = 48000, bpm = 120;
+    auto busA = std::make_unique<LinkBus>(); LinkBus* bus = busA.get();
+    MannaEngine snd, lis;
+    for (MannaEngine* e : {&snd, &lis}) { e->setLinkBus(bus); e->prepare(fs, 1024, 2); e->setCurve(sharpCurve()); e->params().autoPreDuck = false; e->params().lengthMs = 200; e->params().autoGain = false; }
+    snd.params().mode = (int)Mode::LinkSend; lis.params().mode = (int)Mode::LinkListen;
+    snd.reset(); lis.reset();
+    auto k = kicks(fs, sec, beatTimes(bpm, sec, 0.0)); auto x = sine(fs, 50, sec, 0.5f);
+    LinkRun o; o.kickOut = k; o.bassOut = x; o.gL.assign(x.size(), 0.f); o.latency = lis.linkLatencySamples();
+    std::vector<float> kr(k), xr(x);
+    for (size_t pos = 0; pos < x.size(); pos += block) {
+        const int n = (int)std::min<size_t>(block, x.size() - pos);
+        double ppq = pos * bpm / 60.0 / fs;
+        if (loopAt > 0 && pos / fs >= loopAt) ppq -= loopAt * bpm / 60.0; // host loops back
+        TransportInfo tr; tr.hasTempo = true; tr.playing = true; tr.bpm = bpm; tr.ppqAtBlockStart = ppq;
+        float* kio[2] = {o.kickOut.data() + pos, kr.data() + pos};
+        float* bio[2] = {o.bassOut.data() + pos, xr.data() + pos};
+        auto doSend = [&] { snd.process(kio, 2, nullptr, 0, n, tr); };
+        auto doListen = [&] { lis.process(bio, 2, nullptr, 0, n, tr, nullptr, 0, o.gL.data() + pos); };
+        if (listenerFirst) { doListen(); doSend(); } else { doSend(); doListen(); }
+    }
+    o.hits = lis.linkHitsReceived();
+    return o;
+}
+
+static void testLink() {
+    const double fs = 48000, bpm = 120;
+    // 1. Bus: publish/read, wrap-around, stale slots rejected
+    {
+        LinkBus b; LinkHit h; bool ok = true;
+        for (int i = 0; i < 600; ++i) b.publish(i * 0.25, 1.0f);
+        ok = ok && b.end() == 600 && b.read(599, h) && std::fabs(h.ppq - 149.75) < 1e-9 && !b.read(10, h) && !b.read(600, h);
+        check(ok, "Link bus: publish/read, ring wrap, stale + future slots rejected");
+        // 2 senders + 1 listener hammering the bus: never a torn hit
+        LinkBus c; std::atomic<bool> go{true}; long torn = 0, seen = 0;
+        auto writer = [&](int id) { for (int i = 0; i < 20000; ++i) { const double v = id * 100000.0 + i; c.publish(v, (float)std::fmod(v, 1000.0)); } };
+        std::thread w1(writer, 1), w2(writer, 2);
+        std::thread rd([&] { uint64_t next = 0; while (go.load()) { const uint64_t e = c.end(); for (uint64_t i = e > 256 ? std::max(next, e - 256) : next; i < e; ++i) { LinkHit h; if (c.read(i, h)) { ++seen; if ((float)std::fmod(h.ppq, 1000.0) != h.strength) ++torn; } } next = e; } });
+        w1.join(); w2.join(); go = false; rd.join();
+        check(torn == 0 && seen > 0 && c.end() == 40000, "Link bus: concurrent senders/listener, no torn hits", fmt("%.0f read, %.0f torn", (double)seen, (double)torn));
+    }
+    // 2. Sender passes audio untouched
+    auto a = runLink(256, false);
+    {
+        auto k = kicks(fs, 6.0, beatTimes(bpm, 6.0, 0.0)); bool same = true;
+        for (size_t i = 0; i < k.size(); ++i) if (a.kickOut[i] != k[i]) { same = false; break; }
+        check(same, "Link send: kick track audio is bit-transparent");
+    }
+    // 3. Listener ducks on every kick, on the delayed timeline, no routing
+    {
+        int good = 0, total = 0;
+        for (double t : beatTimes(bpm, 6.0, 0.0)) {
+            if (t < 0.4) continue; ++total;
+            const size_t i = (size_t)(t * fs) + (size_t)a.latency + (size_t)(0.004 * fs);
+            if (i < a.gL.size() && a.gL[i] < 0.3f) ++good;
+        }
+        check(good == total && a.hits >= total, "Link listen: every kick ducks the bass with no sidechain routing",
+              fmt("%.0f / %.0f kicks, latency %.0f samples", good, total, a.latency));
+        // nothing ducks between kicks (no ghost triggers)
+        int ghosts = 0;
+        for (double t : beatTimes(bpm, 6.0, 0.0)) { if (t < 0.4) continue; const size_t m = (size_t)((t + 0.35) * fs) + (size_t)a.latency; if (m < a.gL.size() && a.gL[m] < 0.9f) ++ghosts; }
+        check(ghosts == 0, "Link listen: no ducks between kicks", fmt("%.0f ghost ducks", ghosts));
+    }
+    // 4. Track processing order does not matter (hosts run tracks in any order / thread)
+    {
+        auto b = runLink(256, true); double worst = 0;
+        for (size_t i = 0; i < a.bassOut.size(); ++i) worst = std::max(worst, (double)std::fabs(a.bassOut[i] - b.bassOut[i]));
+        check(worst == 0.0, "Link: identical result whichever track the host processes first", fmt("max diff %.2e", worst));
+    }
+    // 5. Block-size invariance
+    {
+        double worst = 0;
+        for (int blk : {64, 333, 1024}) { auto o = runLink(blk, blk == 333); for (size_t i = 0; i < o.bassOut.size(); ++i) worst = std::max(worst, (double)std::fabs(o.bassOut[i] - a.bassOut[i])); }
+        check(worst < 1e-5, "Link: block-size invariant (64, 333, 1024 vs 256)", fmt("max diff %.2e", worst));
+    }
+    // 6. Host loop (jump back) keeps one duck per kick
+    {
+        auto o = runLink(256, false, 8.0, 4.0); int ghosts = 0, good = 0, total = 0;
+        for (double t = 0.5; t < 7.9; t += 0.5) {
+            ++total; const size_t i = (size_t)(t * fs) + (size_t)o.latency + (size_t)(0.004 * fs); if (i < o.gL.size() && o.gL[i] < 0.3f) ++good;
+            const size_t m = (size_t)((t + 0.35) * fs) + (size_t)o.latency; if (m < o.gL.size() && o.gL[m] < 0.9f) ++ghosts;
+        }
+        check(good >= total - 1 && ghosts == 0, "Link: host loop jump keeps one clean duck per kick", fmt("%.0f / %.0f ducks, %.0f ghosts", good, total, ghosts));
+        check(allFinite(o.bassOut), "Link: output finite");
+    }
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
     testAutoFit(); testGate(); testBlockSizeInvariance(); testSampleRateInvariance();
-    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral();
+    testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

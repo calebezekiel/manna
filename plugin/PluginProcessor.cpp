@@ -60,6 +60,7 @@ MannaProcessor::MannaProcessor()
     gatePattern = (int)d.gatePattern;
     pushCurveToEngine();
     syncGatePatternToEngine();
+    apvts.addParameterListener("mode", this);
 }
 
 bool MannaProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -73,11 +74,19 @@ bool MannaProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     return true;
 }
 
+MannaProcessor::~MannaProcessor() { apvts.removeParameterListener("mode", this); cancelPendingUpdate(); }
+
+void MannaProcessor::updateLatency() {
+    const bool listen = mannaui::modeFromIndex(juce::roundToInt(pMode->load())) == manna::Mode::LinkListen;
+    const int want = listen ? eng.linkLatencySamples() : 0;
+    if (getLatencySamples() != want) setLatencySamples(want);
+}
+
 void MannaProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     eng.prepare(sampleRate, samplesPerBlock, getMainBusNumOutputChannels());
     outSmoother.prepare(sampleRate, 20.0);
     outSmoother.reset(juce::Decibels::decibelsToGain(pOutput->load()));
-    setLatencySamples(0);
+    updateLatency();
 }
 
 void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
