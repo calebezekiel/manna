@@ -88,6 +88,10 @@ struct EngineParams {
     // Gate step volumes 0..1 and humanize 0..1 (deterministic per-step level/timing drift).
     std::atomic<float> gateLevel[32];
     std::atomic<float> gateHumanize{0.0f};
+    // Smart cut-outs: drop out the last cutBeats of every cutBars bars (4/4). 0 = off.
+    std::atomic<int>   cutBars{0};
+    std::atomic<float> cutBeats{1.0f};
+    std::atomic<int>   cutStyle{0};              // 0 = mute, 1 = kill lows (below the crossover)
     EngineParams() noexcept { for (auto& l : gateLevel) l.store(1.0f, std::memory_order_relaxed); }
 };
 
@@ -127,6 +131,11 @@ public:
     void setLinkBus(LinkBus* b) noexcept { bus = b ? b : &LinkBus::shared(); } // tests use a private bus
     LinkBus& linkBus() const noexcept { return *bus; }
     int linkHitsReceived() const noexcept { return linkHits; }
+    // Groove learning (message thread arms, audio thread counts sidechain onsets per 1/16 of the bar).
+    void startGrooveLearn(int bars) noexcept;
+    bool grooveBusy() const noexcept { return grooveArmed.load(std::memory_order_acquire); }
+    bool pollGroove(uint32_t* hist16) noexcept;          // true once, when learning finished
+    bool cutActive() const noexcept { return lastCut; }
 
 private:
     void recoverIfNonFinite() noexcept;
@@ -135,7 +144,10 @@ private:
     LutTripleBuffer lut;
     LR4Crossover xover[kMaxChannels];
     TriggerDetector detector;
-    OnePoleSmoother gainLow, gainHigh;
+    OnePoleSmoother gainLow, gainHigh, cutSm;
+    std::atomic<uint32_t> grooveHist[16] = {};
+    std::atomic<bool> grooveArmed{false}, grooveDone{false};
+    int grooveTarget = 2, grooveBarsSeen = -1; int64_t grooveLastBar = 0; bool lastCut = false;
     SpectralSplit specSplit[kMaxChannels];
     KickSpectrum kickSpec;
     OnePoleSmoother gBand[kSpecBands];

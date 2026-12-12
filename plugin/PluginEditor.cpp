@@ -478,6 +478,10 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     sAtt.push_back(std::make_unique<SA>(proc.apvts, "swing", swing));
     swing.setDoubleClickReturnValue(true, 0.0);
     content.addAndMakeVisible(swing); swing.setBounds(22, 252, 78, 20);
+    cutsBtn.setButtonText("CUTS");
+    cutsBtn.setTooltip("SMART CUTS: drop out the end of every 4/8/16 bars, or learn your drums' groove and cut with it.");
+    cutsBtn.onClick = [this] { showCutsMenu(); };
+    content.addAndMakeVisible(cutsBtn); cutsBtn.setBounds(106, 252, 96, 20);
     patternsBtn.setButtonText("PATTERNS");
     patternsBtn.setTooltip("GATE PATTERNS: 30 factory patterns and a musical random.");
     patternsBtn.onClick = [this] { gate.showMenu(); };
@@ -523,7 +527,7 @@ MannaEditor::MannaEditor(MannaProcessor& p) : AudioProcessorEditor(p), proc(p), 
     };
 
     content.addAndMakeVisible(scope); scope.setBounds(snap(E::scope));
-    swing.toFront(false);
+    swing.toFront(false); cutsBtn.toFront(false);
     content.addAndMakeVisible(gate); gate.setBounds(snap(E::gatesteps));
     gate.setTooltip("GATE STEPS (Gate mode): click or drag to paint. SHIFT-drag sets each step's volume. Right-click: patterns, random, length up to 32.");
     content.addAndMakeVisible(meterIn); meterIn.setBounds(snap(E::meter_in));
@@ -579,6 +583,30 @@ void MannaEditor::layoutContent() {
 void MannaEditor::syncPresetDisplay() {
     lastPreset = proc.getCurrentProgram();
     presetBox.setSelectedId(lastPreset + 1, dontSendNotification);
+}
+
+void MannaEditor::showCutsMenu() {
+    PopupMenu m;
+    auto choiceSub = [this](const char* id, const char* title) {
+        PopupMenu s; s.addSectionHeader(title);
+        auto* prm = dynamic_cast<AudioParameterChoice*>(proc.apvts.getParameter(id));
+        for (int i = 0; i < prm->choices.size(); ++i) s.addItem(prm->choices[i], true, prm->getIndex() == i, [this, id, i] { proc.setParamPlain(id, (float)i); refreshCutsText(); });
+        return s;
+    };
+    m.addSectionHeader("PHRASE DROP-OUTS");
+    m.addSubMenu("Every", choiceSub("cutevery", "DROP OUT EVERY"));
+    m.addSubMenu("Length", choiceSub("cutlen", "DROP-OUT LENGTH (END OF PHRASE)"));
+    m.addSubMenu("Style", choiceSub("cutstyle", "WHAT DROPS OUT"));
+    m.addSectionHeader("GROOVE CUTS (needs sidechain drums)");
+    m.addItem("Learn groove: play on the hits", [this] { proc.startGrooveLearn(false); });
+    m.addItem("Learn groove: cut on the hits", [this] { proc.startGrooveLearn(true); });
+    m.showMenuAsync(PopupMenu::Options().withTargetComponent(&cutsBtn));
+}
+
+void MannaEditor::refreshCutsText() {
+    auto* every = dynamic_cast<AudioParameterChoice*>(proc.apvts.getParameter("cutevery"));
+    const String t = every->getIndex() == 0 ? String("CUTS OFF") : "CUTS " + every->getCurrentChoiceName().replace(" BARS", "B");
+    if (cutsBtn.getButtonText() != t) cutsBtn.setButtonText(t);
 }
 
 void MannaEditor::showShapeMenu() {
@@ -657,6 +685,8 @@ void MannaEditor::loadPreset() {
 }
 
 void MannaEditor::timerCallback() {
+    if (proc.finishGrooveIfReady()) { grooveShownFrames = 90; gate.repaint(); }
+    refreshCutsText();
     animTime += 1.0f / 30.0f;
     // Drain the lock-free visual FIFO (single consumer = this timer)
     manna::VisualFrame f; int count = 0; float gain = 1.0f, pin = 0.0f, pout = 0.0f;
@@ -688,6 +718,8 @@ void MannaEditor::timerCallback() {
         if (modeIdx == 5) link = bus.hasSender() ? "COVENANT: KICK LINKED" : "COVENANT: no kick yet - set your kick's MANNA to Covenant Send and press play";
         else if (modeIdx == 6) link = String("COVENANT: SENDING KICKS") + (bus.hasListener() ? " - LINKED" : " - set your bass MANNA to Covenant Listen");
         else link = proc.sidechainConnected() ? "SIDECHAIN CONNECTED" : "NO SIDECHAIN - SYNCED TO TEMPO";
+        if (proc.grooveBusy()) link = "LEARNING GROOVE (2 BARS)...";
+        else if (grooveShownFrames > 0) { --grooveShownFrames; link = "GROOVE LEARNED - GATE SET"; }
         scope.status = (busy ? String("LISTENING FOR KICKS...") : fitText) + (fitText.isNotEmpty() || busy ? "   " : "") + link;
         scope.repaint();
         if (std::abs(depth.breath - breath) > 0.01f) { depth.breath = breath; depth.repaint(); }

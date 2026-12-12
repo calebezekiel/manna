@@ -53,7 +53,10 @@ public:
     float getGateLevel(int step) const;          // 0..1, 32 steps
     void setGateLevel(int step, float level);
     void applyGatePattern(int index);            // message thread: factory pattern (mask, steps, division, volumes)
-    void randomizeGate();                        // message thread: musical random pattern at the current length
+    void randomizeGate();
+    void startGrooveLearn(bool cutOnHits);       // listens to the sidechain drums for 2 bars
+    bool grooveBusy() const { return eng.grooveBusy(); }
+    bool finishGrooveIfReady();                  // message thread (editor timer): builds the gate from the groove                        // message thread: musical random pattern at the current length
     void setParamPlain(const char* id, float plain);
     void startAutoFit() { eng.requestAutoFit(4); }
     bool autoFitBusy() const { return eng.autoFitBusy(); }
@@ -89,7 +92,7 @@ private:
     std::atomic<float>* pXover = nullptr; std::atomic<float>* pSolo = nullptr; std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pPreDuck = nullptr; std::atomic<float>* pOffset = nullptr; std::atomic<float>* pThresh = nullptr;
     std::atomic<float>* pKickFocus = nullptr; std::atomic<float>* pGateSteps = nullptr; std::atomic<float>* pGateDiv = nullptr;
-    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr; std::atomic<float>* pSwing = nullptr; std::atomic<float>* pGateHuman = nullptr;
+    std::atomic<float>* pGateAtk = nullptr; std::atomic<float>* pGateRel = nullptr; std::atomic<float>* pAutoGain = nullptr; std::atomic<float>* pOutput = nullptr; std::atomic<float>* pSpectral = nullptr; std::atomic<float>* pSwing = nullptr; std::atomic<float>* pGateHuman = nullptr; std::atomic<float>* pCutEvery = nullptr; std::atomic<float>* pCutLen = nullptr; std::atomic<float>* pCutStyle = nullptr; bool grooveInverse = false;
     manna::OnePoleSmoother outSmoother;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MannaProcessor)

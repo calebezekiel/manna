@@ -751,10 +751,53 @@ static void testGateUpgrade() {
     check(pOk && rOk, "Gate library: 30 valid patterns; musical random is repeatable, keeps the downbeat, stays in length");
 }
 
+static std::vector<float> cutRun(int block, int style) {
+    MannaEngine e; e.prepare(48000, 4096, 2); applyPreset(e, 1); e.params().mode = (int)Mode::Sync;
+    e.params().cutBars = 4; e.params().cutBeats = 2.0f; e.params().cutStyle = style; e.reset();
+    auto x = sine(48000, 70, 9.0, 0.5f);
+    for (size_t i = 0; i < x.size(); ++i) x[i] += 0.2f * (float)std::cos(2 * kPi * 2500 * i / 48000.0);
+    return run(e, 48000, x, nullptr, block, 131).l;
+}
+static void testCutOuts() {
+    const double fs = 48000, bpm = 120; // bar = 2 s; 4 bars = 8 s
+    MannaEngine e; e.prepare(fs, 512, 2); e.params().depth = 0.0f; e.params().mode = (int)Mode::Sync;
+    e.params().cutBars = 4; e.params().cutBeats = 1.0f; e.reset();
+    auto x = sine(fs, 1000, 9.0, 0.5f);
+    auto o = run(e, fs, x, nullptr, 512, bpm);
+    auto rmsAt = [&](const std::vector<float>& v, double t0, double t1) { double s = 0; size_t a = (size_t)(t0 * fs), b = (size_t)(t1 * fs); for (size_t i = a; i < b; ++i) s += double(v[i]) * v[i]; return std::sqrt(s / double(b - a)); };
+    const double before = rmsAt(o.l, 7.0, 7.45), during = rmsAt(o.l, 7.53, 7.97), after = rmsAt(o.l, 8.03, 8.5);
+    check(db(during / before) < -80 && std::fabs(db(after / before)) < 0.1, "Cut-outs: last beat of every 4 bars drops out, then comes straight back",
+          fmt("during %.1f dB, after %.2f dB", db(during / before), db(after / before)));
+    check(maxStep(o.l) < 0.5f * 2.0f * (float)(2 * kPi * 1000 / fs) + slewBound(fs) * 0.5f + 0.02f && allFinite(o.l), "Cut-outs: drop edges are click-free (2 ms ramp)");
+    // Kill lows: sub dies, highs stay.
+    MannaEngine k; k.prepare(fs, 512, 2); k.params().depth = 0.0f; k.params().mode = (int)Mode::Sync;
+    k.params().cutBars = 4; k.params().cutBeats = 1.0f; k.params().cutStyle = 1; k.reset();
+    auto lo = run(k, fs, sine(fs, 50, 9.0, 0.5f), nullptr, 512, bpm); k.reset();
+    auto hi = run(k, fs, sine(fs, 3000, 9.0, 0.5f), nullptr, 512, bpm);
+    const double loD = db(rmsAt(lo.l, 7.6, 7.97) / rmsAt(lo.l, 7.0, 7.45)), hiD = db(rmsAt(hi.l, 7.6, 7.97) / rmsAt(hi.l, 7.0, 7.45));
+    check(loD < -30 && std::fabs(hiD) < 0.5, "Cut-outs Kill Lows: sub drops out, highs keep playing", fmt("50 Hz %.1f dB, 3 kHz %.2f dB", loD, hiD));
+    for (int style : {0, 1}) {
+        auto ref = cutRun(4096, style); double worst = 0;
+        for (int b : {1, 7, 333, 512}) { auto r = cutRun(b, style); for (size_t i = 0; i < r.size(); ++i) worst = std::max(worst, (double)std::fabs(r[i] - ref[i])); }
+        check(worst < 1e-5, ("Cut-outs: block-size invariance, style " + std::to_string(style)).c_str(), fmt("max diff %.2e", worst));
+    }
+    // Groove learning: kicks on 1/16 steps 0, 6, 8, 14 at 120 BPM over 4 bars.
+    std::vector<double> t; for (int bar = 0; bar < 5; ++bar) for (int s : {0, 6, 8, 14}) t.push_back(bar * 2.0 + s * 0.125);
+    auto sc = kicks(fs, 10.0, t);
+    MannaEngine g; g.prepare(fs, 512, 2); g.params().mode = (int)Mode::Sidechain; g.reset();
+    g.startGrooveLearn(2);
+    auto xin = sine(fs, 70, 10.0, 0.3f);
+    run(g, fs, xin, &sc, 512, bpm);
+    uint32_t h[16] = {}; const bool got = g.pollGroove(h);
+    bool okG = got && !g.grooveBusy();
+    for (int s = 0; s < 16; ++s) { const bool want = s == 0 || s == 6 || s == 8 || s == 14; if (want ? h[s] < 2 : h[s] > 0) okG = false; }
+    check(okG, "Groove learning: finds the drum hits on the right 1/16 steps", fmt("steps 0/6/8/14 counts %.0f/%.0f/%.0f", h[0], h[6], h[8]));
+}
+
 int main() {
     std::printf("MANNA DSP core test suite\n=========================\n");
     testLut(); testCrossover(); testSyncTimingAndPreDuck(); testClicks(); testSidechainAndAuto();
-    testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testGateUpgrade(); testSampleRateInvariance();
+    testAutoFit(); testGate(); testBlockSizeInvariance(); testRhythm(); testGateUpgrade(); testCutOuts(); testSampleRateInvariance();
     testFuzzNaNInf(); testDenormals(); testSilenceAndVisuals(); testPresetsAndHeadroom(); testAutoGain(); testSpectral(); testLink();
     testNoAllocations(); testConcurrency();
     std::printf("=========================\n%d passed, %d failed\n", gPass, gFail);

@@ -39,6 +39,9 @@ AudioProcessorValueTreeState::ParameterLayout MannaProcessor::createLayout() {
     l.add(std::make_unique<AudioParameterBool>(ParameterID{"spectral", 1}, "Spectral Duck", false));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"swing", 1}, "Swing", NormalisableRange<float>(0.f, 1.f), 0.f, pct()));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"gatehuman", 1}, "Gate Humanize", NormalisableRange<float>(0.f, 1.f), 0.f, pct()));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"cutevery", 1}, "Cut Every", StringArray{"OFF", "4 BARS", "8 BARS", "16 BARS"}, 0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"cutlen", 1}, "Cut Length", StringArray{"1/8", "1/4", "1/2", "1 BAR"}, 1));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"cutstyle", 1}, "Cut Style", StringArray{"MUTE", "KILL LOWS"}, 0));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{"output", 1}, "Output", NormalisableRange<float>(-24.f, 12.f, 0.1f), 0.f,
           AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction([](float v, int) { return (v > 0.04f ? "+" : "") + String(v, 1) + " dB"; })));
     return l;
@@ -55,7 +58,7 @@ MannaProcessor::MannaProcessor()
     pXover = apvts.getRawParameterValue("crossover"); pSolo = apvts.getRawParameterValue("sololow"); pLength = apvts.getRawParameterValue("length");
     pPreDuck = apvts.getRawParameterValue("preduck"); pOffset = apvts.getRawParameterValue("offset"); pThresh = apvts.getRawParameterValue("threshold");
     pKickFocus = apvts.getRawParameterValue("kickfocus"); pGateSteps = apvts.getRawParameterValue("gatesteps"); pGateDiv = apvts.getRawParameterValue("gatediv");
-    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral"); pSwing = apvts.getRawParameterValue("swing"); pGateHuman = apvts.getRawParameterValue("gatehuman");
+    pGateAtk = apvts.getRawParameterValue("gateatk"); pGateRel = apvts.getRawParameterValue("gaterel"); pAutoGain = apvts.getRawParameterValue("autogain"); pOutput = apvts.getRawParameterValue("output"); pSpectral = apvts.getRawParameterValue("spectral"); pSwing = apvts.getRawParameterValue("swing"); pGateHuman = apvts.getRawParameterValue("gatehuman"); pCutEvery = apvts.getRawParameterValue("cutevery"); pCutLen = apvts.getRawParameterValue("cutlen"); pCutStyle = apvts.getRawParameterValue("cutstyle");
     const auto& d = manna::factoryPreset(1);
     curve.assign(d.curve.points.begin(), d.curve.points.begin() + d.curve.count);
     curveTension = d.curve.tension;
@@ -120,6 +123,13 @@ void MannaProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) 
     p.spectral.store(pSpectral->load() > 0.5f, std::memory_order_relaxed);
     p.swing.store(pSwing->load(), std::memory_order_relaxed);
     p.gateHumanize.store(pGateHuman->load(), std::memory_order_relaxed);
+    {
+        static constexpr int bars[4] = {0, 4, 8, 16};
+        static constexpr float beats[4] = {0.5f, 1.0f, 2.0f, 4.0f};
+        p.cutBars.store(bars[juce::jlimit(0, 3, (int)pCutEvery->load())], std::memory_order_relaxed);
+        p.cutBeats.store(beats[juce::jlimit(0, 3, (int)pCutLen->load())], std::memory_order_relaxed);
+        p.cutStyle.store((int)pCutStyle->load(), std::memory_order_relaxed);
+    }
 
     // Host transport
     manna::TransportInfo tr;
@@ -220,6 +230,28 @@ void MannaProcessor::applyGatePattern(int index) {
     setParamPlain("gatediv", (float)g.div);
     setGatePattern(g.mask);
 }
+void MannaProcessor::startGrooveLearn(bool cutOnHits) {
+    grooveInverse = cutOnHits;
+    eng.startGrooveLearn(2);
+}
+bool MannaProcessor::finishGrooveIfReady() {
+    uint32_t h[16];
+    if (!eng.pollGroove(h)) return false;
+    uint32_t mx = 0; for (auto v : h) mx = std::max(mx, v);
+    uint32_t m = 0;
+    for (int s = 0; s < 16; ++s) {
+        const bool hit = mx > 0 && h[s] * 2u >= mx; // a step the drums play at least half the time
+        if (hit != grooveInverse) m |= 1u << s;
+        setGateLevel(s, (hit && !grooveInverse && mx > 0) ? 0.6f + 0.4f * (float)h[s] / (float)mx : 1.0f);
+    }
+    if (m == 0) m = 0xAAAAu; // no drums heard: fall back to off-beats
+    setParamPlain("gatesteps", 16.0f);
+    setParamPlain("gatediv", (float)manna::Division::Sixteenth);
+    setParamPlain("mode", (float)mannaui::indexFromMode(manna::Mode::Gate));
+    setGatePattern(m);
+    return true;
+}
+
 void MannaProcessor::randomizeGate() {
     float lv[32];
     const int steps = juce::roundToInt(pGateSteps->load());

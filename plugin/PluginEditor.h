@@ -181,7 +181,10 @@ private:
     mannaui::PillToggle spectral;
     mannaui::PillButton shapesBtn;
     mannaui::DragPill swing, humanize;
-    mannaui::PillButton patternsBtn;
+    mannaui::PillButton patternsBtn, cutsBtn;
+    void showCutsMenu();
+    void refreshCutsText();
+    int grooveShownFrames = 0;
     void showShapeMenu();
     mannaui::ArtButton autoFit, presetsBtn, saveBtn, loadBtn, viewBtnExp;
     juce::ComboBox presetBox, gateDivBox, modeBox, divisionBox;
