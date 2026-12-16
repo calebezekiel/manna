@@ -33,7 +33,7 @@
 [PASS] OMEGA removed: ALPHAs show not connected, the bass keeps its latched Follow values
 [PASS] Session recall: the Follow ALPHA reloads with Follow on and the same latched values
 [PASS] Reconnect: a new OMEGA leads, its serials are accepted, and the bass lands within one 0.5 dB step of before  -- before -2.5 dB, after -2.5 dB
-[INFO] link worker,   4 live ALPHAs: 1.4 us per pass = 0.004 % of one core at 30 passes/s (audio thread: 0)
-[INFO] link worker, 128 live ALPHAs: 48.1 us per pass = 0.144 % of one core at 30 passes/s (audio thread: 0)
+[INFO] link worker,   4 live ALPHAs: 1.6 us per pass = 0.005 % of one core at 30 passes/s (audio thread: 0)
+[INFO] link worker, 128 live ALPHAs: 38.4 us per pass = 0.115 % of one core at 30 passes/s (audio thread: 0)
 
 35 passed, 0 failed

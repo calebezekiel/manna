@@ -153,7 +153,18 @@ private:
             if (::ftruncate(fd, (off_t) want) != 0) { ::close(fd); return st = LinkStatus::Unavailable; }   // new pages are zero = valid empty bus
             if (::fstat(fd, &sb) != 0) { ::close(fd); return st = LinkStatus::Unavailable; }
         }
-        if ((size_t) sb.st_size != want) { ::close(fd); return st = LinkStatus::Incompatible; }   // never resize someone else's segment
+        bool sizeMatches = sb.st_size >= 0 && (size_t) sb.st_size == want;
+#if defined(__APPLE__)
+        // Darwin rounds the allocated length returned by fstat to host pages.
+        // Accept precisely that allocation, not an arbitrary longer mapping.
+        const long hostPage = ::sysconf(_SC_PAGESIZE);
+        if (!sizeMatches && sb.st_size >= 0 && hostPage > 0) {
+            const auto page = static_cast<size_t>(hostPage);
+            const auto padded = ((want + page - 1) / page) * page;
+            sizeMatches = (size_t) sb.st_size == padded;
+        }
+#endif
+        if (!sizeMatches) { ::close(fd); return st = LinkStatus::Incompatible; }   // never resize someone else's segment
         void* p = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         ::close(fd);
         if (p == MAP_FAILED) return st = LinkStatus::Unavailable;

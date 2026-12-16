@@ -111,7 +111,7 @@ ALPHA DSP core test suite
 [PASS] Ceiling holds under fuzz
 [PASS] Denormals: CPU flush-to-zero OFF, 20 s decay tail  -- 0 subnormal samples, subnormal state: no
 [PASS] Real-time: 0 heap allocations in process() (12 presets, relearn, meters)  -- 0 allocations
-[PASS] Concurrent UI preset/state changes during playback: valid output  -- peak 0.646
+[PASS] Concurrent UI preset/state changes during playback: valid output  -- peak 0.699
 [PASS] Block-size invariance: blocks 1/7/64/333/512/1024/random vs 4096 (3 presets, gate on)  -- max diff 0 (bit-identical)
 [PASS] Sample-rate invariance 44.1/88.2/96/192k vs 48k (Universal)  -- worst diffs: trim 0.03 dB, avg GR 0.18 dB, output level 0.20 dB, resonance cut 0.00 dB
        preset Universal        out -24.7 dB K-RMS, peak -2.7 dBFS, max GR 3.1 dB, max clean cut 0.0 dB

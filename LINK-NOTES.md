@@ -22,6 +22,11 @@ the bus: OMEGA's heartbeat (a crashed OMEGA reads as gone after 3 s) and open/cl
 unchanged. ALPHA needs the matching ~50-line change:
 `companion/alpha-0.18-shared-bus.patch` (not applied to the ALPHA thread's code; that merge is separate).
 
+## macOS segment size (Caleb's Darwin patch)
+Darwin's `fstat` on a POSIX shm object reports the length rounded up to whole host pages, so the exact-size check would
+mark every Mac block Incompatible. `open()` now also accepts exactly the page-rounded size on `__APPLE__` (not any larger
+size); magic + version still guard the contents. Linux/Windows behaviour unchanged.
+
 ## Session scope (no cross-linking between host sessions)
 The block is **one per host process**: `/316cov1.p<pid>.g<group>` (Windows `Local\316cov1.p<pid>.g<group>`).
 A DAW session is one process, so ALPHA and OMEGA in it always meet; two DAWs, two DAW instances, or a DAW plus a
@@ -67,7 +72,7 @@ run by hand for these results; the script as a whole was syntax-checked, not run
 | Separate sessions: this process + a second "DAW" (ALPHA+OMEGA) + a render process (ALPHA only), all group 1 | each OMEGA leads and sees only its own 2 ALPHAs; render-process ALPHA never sees an OMEGA; no blocks left after exit |
 | Two OmegaLinkHost processes each running OMEGA.vst3 + 4 ALPHA.vst3 at the same time | both pass, same values as a solo run (bass −1.0 dB); 0 blocks left |
 | ALPHA 0.17 engine tests with the companion patch | 95/95 (same count as 0.17 proof) |
-| CPU, 96 kHz/512, 60 s, one pinned core, 7 interleaved runs | base median **2.19 %** [2.06–2.31], link median **2.16 %** [2.10–2.40]: no change (noise) |
+| CPU, 96 kHz/512, 60 s, one pinned core, 7 interleaved runs | base median **2.06 %** [1.95–2.19], link median **2.05 %** [2.03–2.19] (5 interleaved runs, after the Darwin patch): no change (noise) |
 | Link worker thread (not audio) | 1.6 µs/pass with 4 ALPHAs (0.005 % of a core), 38 µs with 128 (0.11 %) |
 | pluginval strictness 10, seed 316 | same 3 failures on **both** base and link (bool params not restored by setStateInformation): pre-existing in 0.5.0, not caused by the link |
 

@@ -67,13 +67,13 @@
 [PASS] Block lifetime: shared while anyone in the process uses it, removed by the last close, reopened clean
 [PASS] ALPHA 0.18 patch: ALPHA maps the same shared block (not a private static)
 [PASS] Four real ALPHAs: OMEGA receives each track's role, level and tone  -- roles 4 2 3 6 (slots held 4, live 4)
-[PASS] Every ALPHA shows exactly what OMEGA sent (level + its 5 EQ bands)  -- vocal 1.5 dB, bass -2.5 dB, keys -2.5 dB
+[PASS] Every ALPHA shows exactly what OMEGA sent (level + its 5 EQ bands)  -- vocal 1.5 dB, bass -2.5 dB, keys -2.0 dB
 [PASS] Suggest (default): vocal, drums and keys ALPHAs keep their sound, no link offset applied
 [PASS] Follow (bass only): OMEGA's level and EQ latched into that ALPHA's link layer  -- bass level -2.5 dB, 80 Hz -0.50 dB
 [PASS] OMEGA removed: ALPHAs show not connected, the bass keeps its latched Follow values
 [PASS] Session recall: the Follow ALPHA reloads with Follow on and the same latched values
 [PASS] Reconnect: a new OMEGA leads, its serials are accepted, and the bass lands within one 0.5 dB step of before  -- before -2.5 dB, after -2.5 dB
-[INFO] link worker,   4 live ALPHAs: 13.4 us per pass = 0.040 % of one core at 30 passes/s (audio thread: 0)
-[INFO] link worker, 128 live ALPHAs: 184.7 us per pass = 0.554 % of one core at 30 passes/s (audio thread: 0)
+[INFO] link worker,   4 live ALPHAs: 12.8 us per pass = 0.039 % of one core at 30 passes/s (audio thread: 0)
+[INFO] link worker, 128 live ALPHAs: 157.1 us per pass = 0.471 % of one core at 30 passes/s (audio thread: 0)
 
 35 passed, 0 failed

@@ -43,9 +43,7 @@ RESULT: bit-identical
 == baseline OMEGA over the exact mix the linked OMEGA heard
 RESULT: linked OMEGA output bit-identical to baseline
 RESULT: bounce files bit-identical
-== leftover shared blocks after the host exited:
-0
-== two linked host sessions at once (same machine, same group)
+== two linked host sessions at once
 session 1: [PASS] Separate binaries, Suggest ALPHAs (vocal, drums, keys): no link offset in their state  -- linkLevelDb 0.00 -1.00 0.00 0.00 
 session 1: [PASS] Separate binaries, Follow ALPHA (bass): OMEGA.vst3's suggestion reached ALPHA.vst3 and was latched  -- bass level -1.00 dB, 80 Hz -0.50 dB
 session 1: [PASS] Session recall + offline bounce: the reloaded Follow ALPHA keeps its latched value through the bounce  -- saved -1.00 dB, after bounces -1.00 / -1.00
@@ -60,3 +58,5 @@ session 2: [PASS] Offline render consistency: two bounces of the reloaded linked
 session 2: [PASS] OMEGA state with default link settings has no new fields (0.5.0 sessions round-trip unchanged)
 session 2: 
 session 2: 0 failures
+== leftover shared blocks:
+0
