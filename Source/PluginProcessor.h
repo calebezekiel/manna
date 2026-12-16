@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include "OmegaDSP.h"
+#include "link/OmegaLink.h"
 
 // Values the audio thread publishes for the interface (lock-free, relaxed atomics).
 struct OmegaMeters
@@ -19,7 +20,8 @@ class OmegaAudioProcessor : public juce::AudioProcessor
 {
 public:
     OmegaAudioProcessor();
-    ~OmegaAudioProcessor() override = default;
+    ~OmegaAudioProcessor() override;
+    void setNonRealtime (bool isNonRealtime) noexcept override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -65,6 +67,11 @@ public:
     int scopePhase = 0;
 
     const omega::Engine& getEngine() const { return engine; }
+
+    // ALPHA - OMEGA link (message thread / link worker only; never touches the audio path). Saved with the session.
+    omega::link::Client link;
+    void setLinkEnabled (bool on) { link.enabled.store (on); }
+    void setLinkGroup (int g)     { link.group.store (juce::jlimit (1, covenant::kMaxGroups, g)); }
 
 private:
     void readParams();

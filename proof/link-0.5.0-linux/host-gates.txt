@@ -1,0 +1,45 @@
+== render: 27 configs, baseline 0.5.0 vs link build (build-base/OMEGA_artefacts/Release/VST3/OMEGA.vst3 vs build-link/OMEGA_artefacts/Release/VST3/OMEGA.vst3)
+91420840 /tmp/gate/base.f32
+91420840 /tmp/gate/link.f32
+RESULT: bit-identical (all 27 configs)
+RESULT: per-config hashes identical
+ 0 rate-block         44100 Hz    64 preset  0  7502a5eb0acb1fa1
+ 1 rate-block         44100 Hz   333 preset  0  7e06c483c80e46d0
+ 2 rate-block         44100 Hz  1024 preset  0  632c4b87c3478a46
+ 3 rate-block         48000 Hz    64 preset  0  3a36f2de2fe09aec
+ 4 rate-block         48000 Hz   333 preset  0  ebdb9b58ea0fdd2a
+ 5 rate-block         48000 Hz  1024 preset  0  9b2f779d132270c2
+ 6 rate-block         96000 Hz    64 preset  0  49133ee53c314483
+ 7 rate-block         96000 Hz   333 preset  0  84e0c7131ead57cf
+ 8 rate-block         96000 Hz  1024 preset  0  98e0bf37e74d1f68
+ 9 preset             48000 Hz   512 preset  0  91d100951ba222f6
+10 preset             48000 Hz   512 preset  1  6325040d127c4cfc
+11 preset             48000 Hz   512 preset  2  d4e96e6b712a55a2
+12 preset             48000 Hz   512 preset  3  29ead07471400980
+13 preset             48000 Hz   512 preset  4  b0aa84cea0148504
+14 preset             48000 Hz   512 preset  5  d6a259c23295aac8
+15 preset             48000 Hz   512 preset  6  3b2bb2ce7f29d6ee
+16 preset             48000 Hz   512 preset  7  1adc3ce2257987f7
+17 preset             48000 Hz   512 preset  8  0d87a70cc70aecd2
+18 preset             48000 Hz   512 preset  9  f00394e9ccffa5d8
+19 preset             48000 Hz   512 preset 10  29fc86b1bee896aa
+20 preset             48000 Hz   512 preset 11  e25a37c174a2be22
+21 glory-max          48000 Hz   512 preset  0  57ed8cbdc2ca3bb2
+22 limiter-mode       48000 Hz   512 preset  0  101f0edf6de58563
+23 all-max            48000 Hz   512 preset  0  b3a25ab31bcdab29
+24 all-min            48000 Hz   512 preset  0  b8c12f45c9a43016
+25 automation-sweep   48000 Hz   256 preset  0  ef40ae7f9d310afd
+26 bypass-on          48000 Hz   512 preset  0  0574605bb08dfb24
+== 0.5.0 saved state loaded into both builds
+RESULT: bit-identical
+== linked: OMEGA.vst3 + 4 ALPHA.vst3 in one process
+[PASS] Separate binaries, Suggest ALPHAs (vocal, drums, keys): no link offset in their state  -- linkLevelDb 0.00 -1.00 0.00 0.00 
+[PASS] Separate binaries, Follow ALPHA (bass): OMEGA.vst3's suggestion reached ALPHA.vst3 and was latched  -- bass level -1.00 dB, 80 Hz -0.50 dB
+[PASS] Session recall + offline bounce: the reloaded Follow ALPHA keeps its latched value through the bounce  -- saved -1.00 dB, after bounces -1.00 / -1.00
+[PASS] Offline render consistency: two bounces of the reloaded linked session are bit-identical  -- 89bd9063edcc4d9b
+[PASS] OMEGA state with default link settings has no new fields (0.5.0 sessions round-trip unchanged)
+
+0 failures
+== baseline OMEGA over the exact mix the linked OMEGA heard
+RESULT: linked OMEGA output bit-identical to baseline
+RESULT: bounce files bit-identical

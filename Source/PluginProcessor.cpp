@@ -111,6 +111,18 @@ OmegaAudioProcessor::OmegaAudioProcessor()
     bypassParam = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter ("bypass"));
     engine.prepare (44100.0);
     setLatencySamples (engine.latency());
+    omega::link::Hub::get().add (&link);   // joins link group 1 (ALPHA tracks find this OMEGA there)
+}
+
+OmegaAudioProcessor::~OmegaAudioProcessor()
+{
+    omega::link::Hub::get().remove (&link);
+}
+
+void OmegaAudioProcessor::setNonRealtime (bool isNonRealtime) noexcept
+{
+    link.nonRealtime.store (isNonRealtime);   // offline bounce: hold every suggestion, so the bounce = what was latched
+    AudioProcessor::setNonRealtime (isNonRealtime);
 }
 
 bool OmegaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -252,6 +264,10 @@ void OmegaAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
         if (auto* raw = apvts.getRawParameterValue (param.getProperty ("id").toString()))
             param.setProperty ("value", static_cast<double> (raw->load (std::memory_order_relaxed)), nullptr);
     }
+    // Link settings: written only when changed from the defaults, so an untouched OMEGA saves exactly what 0.5.0 saved.
+    state.removeProperty ("linkOn", nullptr); state.removeProperty ("linkGroup", nullptr);
+    if (! link.enabled.load()) state.setProperty ("linkOn", 0, nullptr);
+    if (link.group.load() != 1) state.setProperty ("linkGroup", link.group.load(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -262,6 +278,8 @@ void OmegaAudioProcessor::setStateInformation (const void* data, int size)
         {
             const auto restored = juce::ValueTree::fromXml (*xml);
             apvts.replaceState (restored);
+            setLinkEnabled ((int) restored.getProperty ("linkOn", 1) != 0);
+            setLinkGroup ((int) restored.getProperty ("linkGroup", 1));
             // The normalized host parameter is restored above. Keep the serialized
             // DSP value when both values describe the same position on its grid.
             for (auto child : restored)

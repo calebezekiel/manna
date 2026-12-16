@@ -48,6 +48,7 @@ set(OMEGA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 set(OMEGA_DEFS JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 
 target_sources(OMEGA PRIVATE ${OMEGA_SOURCES})
+target_include_directories(OMEGA PRIVATE Source)   # link/ and covenant/ (ALPHA-OMEGA link)
 target_compile_features(OMEGA PRIVATE cxx_std_17)
 target_compile_definitions(OMEGA PUBLIC ${OMEGA_DEFS})
 target_link_libraries(OMEGA

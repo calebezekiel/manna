@@ -1,0 +1,134 @@
+ALPHA DSP core test suite
+[PASS] Neutral settings are bit-transparent (all modules off)  -- max diff 0
+[PASS] Zero latency (live-looping safe)  -- 0 samples
+[PASS] EQ bell +6 dB @1 kHz at 44.1/48/96/192k  -- worst error 0.000 dB
+[PASS] EQ bell leaves 100 Hz alone  -- worst 0.065 dB
+[PASS] EQ low shelf +6 dB (25 Hz)  -- worst error 0.025 dB
+[PASS] EQ high shelf -6 dB (18 kHz), SR invariant  -- worst error 0.071 dB
+[PASS] HPF 100 Hz is -3 dB at cutoff  -- worst error 0.000 dB
+[PASS] Smart gate: threshold auto-set between noise floor and signal  -- floor -53.7 dB, threshold -43.7 dB (signal peak -20 dB)
+[PASS] Smart gate: noise between phrases pulled down  -- gap level change -20.7 dB, 0.4-0.57 s after the phrase (range -24, release 120 ms)
+[PASS] Smart gate: wanted signal untouched  -- burst level change 0.000 dB
+[PASS] Smart gate: opens within 1 ms (zero lookahead)  -- level 1-2 ms after onset -0.08 dB
+[PASS] Smart gate: never chops a continuous pad  -- worst 10 ms level change 0.00 dB
+[PASS] Smart gate key filter: low bleed (50 Hz 808/bass at -25 dBFS) stays gated  -- bleed level change -24.7 dB with key HP 150 Hz (-0.0 dB without key filter)
+[PASS] Clean: balanced spectrum (pink noise) left alone, even at max sensitivity  -- largest band cut 0.24 dB, level change -0.02 dB
+[PASS] Clean: finds and cuts a resonance that sticks out  -- cut 3.4 dB at 2443 Hz band (resonance at 2441 Hz)
+[PASS] Clean: resonance reduced, rest of spectrum untouched  -- resonance -3.6 dB, bands >1 away max cut 0.05 dB, 500 Hz -0.00 dB
+[PASS] Clean: cut never exceeds Max Cut (6 dB)  -- 3.38 dB
+[PASS] Clean: Harsh Focus cuts harder in the 2-8 kHz region  -- 4 kHz peak: -0.0 dB (focus 0) vs -1.7 dB (focus 1)
+[PASS] De-ess: sibilant bursts reduced, never more than 10 dB  -- -7.1 dB at 100% (-2.2 dB at 50%)
+[PASS] De-ess: amount scales the reduction  -- 50% -2.2 dB vs 100% -7.1 dB
+[PASS] De-ess: voice between the 's' sounds untouched  -- 0.00 dB
+[PASS] De-ess: no false triggering on bright non-sibilant audio  -- 0.00 dB
+[PASS] De-ess: 0% is bit-transparent
+[PASS] Pure SPEED: fast setting lets cuts go quickly, slow holds them  -- cut 150 ms after resonance stops: fast 0.04 dB, slow 2.27 dB
+[PASS] Punch Attack: +100% sharpens hits, -100% softens them  -- hit vs body 13.8 dB off, 18.1 at +100%, 9.3 at -100%
+[PASS] Punch Attack: boosted hits still never pass the ceiling  -- peak 0.00 dBFS
+[PASS] Punch Sustain: +100% lifts the ringing tail, -100% tightens it  -- tail +8.3 dB / -8.0 dB vs off
+[PASS] Comp Speed: slow (50 ms) lets the hit through, fast (1 ms) clamps it  -- hit vs body 17.3 dB fast, 22.5 dB slow
+[PASS] Drive: adds harmonics that grow with the knob  -- 3rd harmonic -182 / -23 / -10 dB (0 / 50 / 100%)
+[PASS] Drive: adds density, not a big level jump (50%)  -- -1.66 dB
+[PASS] Drive + Warmth at 0: bit-transparent
+[PASS] Drive: anti-aliased (worst alias well under the real 3rd harmonic at full drive, 5 kHz tone)  -- worst alias -25 dB, real 3rd harmonic -17 dB
+[PASS] Warmth: fuller lows, softer top  -- 100 Hz +2.5 dB, 12 kHz -1.7 dB
+[PASS] Rider: evens out loud and quiet phrases (about 9 dB apart)  -- 9.0 dB apart off, 4.1 dB at 100%
+[PASS] Rider: never pumps up the gaps (noise between phrases stays down)  -- gap level +2.6 dB vs off
+[PASS] Rider: 0% is bit-transparent
+[PASS] Width 0%: true mono  -- side -300 dB
+[PASS] Width 200%: wider above, bass (60 Hz) side never widened  -- side +6.0 dB at 3 kHz, +0.1 dB at 60 Hz
+[PASS] Width: centre (vocal) untouched at any width
+[PASS] Width 100%: bit-transparent
+[PASS] Mono/phase safety: out-of-phase material is not widened (stays mono-compatible)  -- effective width 1.00 (asked 2.00), correlation -0.95
+[PASS] Space: Reverb and Delay tails bloom in the gaps  -- gap level: dry -300 dB, reverb -36 dB, delay -32 dB
+[PASS] Space: never muddy (an 80 Hz note leaves almost no reverb tail)  -- tail -55 dBFS
+[PASS] Space: wet ducks under the dry signal and blooms when it stops  -- wet -30.9 dB while singing, -26.4 dB right after
+[PASS] Space: delay locks to the song tempo (1/8 dotted)  -- echo at 375 ms (120 BPM), 282 ms (160 BPM)
+[PASS] Space: Reverb + Delay at 0 are bit-transparent
+       role vocal                            x0.1 -> Vocal      (low -11.8, hi -19.3, crest 7.2, fill -12.3, swing 13.0)
+       role vocal                            x1.0 -> Vocal      (low -11.8, hi -19.3, crest 7.2, fill -12.3, swing 13.0)
+       role drums                            x0.1 -> Drums      (low -1.7, hi -24.5, crest 14.8, fill -33.7, swing 37.2)
+       role drums                            x1.0 -> Drums      (low -1.5, hi -24.5, crest 14.4, fill -35.4, swing 38.0)
+       role bass line                        x0.1 -> Bass       (low -1.6, hi -37.5, crest 5.9, fill -2.8, swing 4.9)
+       role bass line                        x1.0 -> Bass       (low -1.6, hi -37.5, crest 5.9, fill -2.8, swing 4.9)
+       role pad / keys                       x0.1 -> Instrument (low -12.9, hi -23.9, crest 7.6, fill -0.6, swing 1.2)
+       role pad / keys                       x1.0 -> Instrument (low -12.9, hi -23.9, crest 7.6, fill -0.6, swing 1.2)
+       role full loop (drums+bass+pad+hats)  x0.1 -> Full Loop  (low -3.3, hi -14.8, crest 12.3, fill -2.3, swing 4.5)
+       role full loop (drums+bass+pad+hats)  x1.0 -> Full Loop  (low -3.3, hi -14.8, crest 12.3, fill -2.3, swing 4.5)
+       role full mix (drums+vocal)           x0.1 -> Full Loop  (low -5.7, hi -17.1, crest 12.1, fill -9.9, swing 13.4)
+       role full mix (drums+vocal)           x1.0 -> Full Loop  (low -5.0, hi -17.1, crest 12.4, fill -10.9, swing 15.0)
+       role pink noise (steady, not a loop)  x0.1 -> Instrument (low -4.0, hi -9.6, crest 11.8, fill -1.7, swing 3.4)
+       role pink noise (steady, not a loop)  x1.0 -> Instrument (low -4.0, hi -9.6, crest 11.8, fill -1.7, swing 3.4)
+[PASS] Auto role: vocal, drums, bass, keys, full loop, full mix all recognised (at 2 levels)  -- 14 / 14
+[PASS] Full Loop mode: keeps the loop's own balance (Pure and comp capped at 3 dB, no de-ess)  -- max comp 2.2 dB, max Pure cut 3.0 dB
+[PASS] Role: manual choice overrides the detector (detector still reports)  -- active Bass, detected Vocal
+[PASS] Kick & Bass Lock: bass lows dip under the kick (no routing), untouched between hits  -- at hits -4.8 dB, between hits -0.18 dB
+[PASS] Kick & Bass Lock: only bass tracks dip, and only when a drum track is playing  -- non-bass change 0 dB, no-kick change 0 dB
+[PASS] Kick & Bass Lock: dip releases when the kick track stops (no stale value)  -- dip while playing 6.0 dB, 1 s after the kick stops 0.00 dB
+[PASS] Mono Lows: stereo under 150 Hz folded to centre, highs keep their width, mid untouched  -- side 60 Hz -32.1 dB, side 1 kHz -0.00 dB, mid 0.000 dB (off: side 60 Hz 0.00 dB)
+[PASS] Phase check: flipped-polarity stereo flagged, normal stereo never flagged  -- flipped: warned, normal: quiet
+[PASS] Ear Safe: sudden sustained +24 dB jump pulled back to about -6 dB K-RMS; never touches normal level  -- after jump -9.6 dB K-RMS (off: -8.1 dB), reduction before jump 0.00 dB, max -7.2 dB
+[PASS] Unmask: instrument dips the vocal's presence band while it sings, lets go in the gaps, lows untouched  -- band 1200 Hz: -2.5 dB while singing, -0.25 dB in gaps, lows -0.02 dB
+[PASS] Unmask: nothing carved without a vocal, on bass/drums, or (beyond 0.25 dB) on tracks with no energy in the vocal's band  -- no vocal 0.00 dB, bass role 0.00 dB, 80 Hz-only track 0.09 dB
+       auto EQ boomy pink: 0.0 -2.0 -0.3 0.2 0.0 dB | flat pink: 0.0 -0.0 -0.2 -0.3 0.0 dB
+[PASS] Auto EQ: finds and gently cuts a boomy 250 Hz lump (max 3 dB); leaves a balanced source almost alone  -- 250 Hz band -2.0 dB; balanced source worst band 0.34 dB
+[PASS] Auto EQ: never thins a bass's lows; off = bit-transparent  -- bass low band 0.0 dB, off max diff 0
+[PASS] Auto comp: punchy drums -> parallel  -- parallel weight 0.85
+[PASS] Auto comp: sustained vocal -> series  -- parallel weight 0.00
+[PASS] Auto comp: vocal gets moderate compression  -- avg GR 3.18 dB, max 5.51 dB
+[PASS] Never over-compresses: GR capped at 6 dB on +30 dB hits, amount 100%, all styles  -- max GR 6.00 dB
+[PASS] Punch preserved: drum crest factor kept (amount 100%)  -- crest in 22.2 dB, out 19.2 dB
+[PASS] Already-squashed material is left alone  -- avg GR 0.00 dB on a square wave
+[PASS] Comp quality: sustained pad (Pad preset) - steady, no pumping  -- GR mean 0.14 dB, wobble 0.16 dB, max 0.60 dB
+[PASS] Comp quality: bass line (Bass preset) - controlled, never squashed  -- GR mean 0.64 dB, max 2.51 dB
+[PASS] Comp quality: lead vocal (Lead preset) - audible but natural control  -- GR mean 3.07 dB, max 5.23 dB
+[PASS] Sound fuzz: 60 random settings on vocal/drums/mix: level within 6 dB of the gain-staged track, no added DC, under ceiling  -- 60/60 ok; worst level 3.5 dB, DC 0.0404
+[PASS] No clicks or pops: each of 24 knobs jumping every 5 ms on a steady tone (pop = 2nd-difference spike > 8x steady)  -- worst 2nd-difference crest 9.52 vs 1.54 steady (bell 1)
+       link: vocal role 4 loudest band 3 level -20.2 (out -18.9 K) peak -14.0 | bass role 2 loudest band 1 level -15.6
+[PASS] Link: each ALPHA publishes its role, level, peak and tone (bass lows / vocal mids) about 30x a second
+[PASS] Link Suggest mode (default): OMEGA's suggestion is shown but never changes the sound
+[PASS] Link Follow mode: OMEGA's -3 dB and its 250 Hz cut applied smoothly, saved with the session, kept when OMEGA is gone  -- level change -2.98 dB, 250 Hz band -2.0 dB
+[PASS] Link: NaN / Inf / huge suggestions are clamped, audio stays clean
+       input x0.01  mix    out -24.19 dB K-RMS, peak -2.76 dBFS, trim 19.83 dB, makeup 1.87 dB
+       input x0.01  vocal  out -18.04 dB K-RMS, peak -3.66 dBFS, trim 27.29 dB, makeup 6.52 dB
+       input x0.10  mix    out -24.53 dB K-RMS, peak -4.16 dBFS, trim -0.17 dB, makeup 1.65 dB
+       input x0.10  vocal  out -18.27 dB K-RMS, peak -3.81 dBFS, trim 7.29 dB, makeup 6.39 dB
+       input x0.50  mix    out -25.17 dB K-RMS, peak -1.00 dBFS, trim -14.15 dB, makeup 1.17 dB
+       input x0.50  vocal  out -18.66 dB K-RMS, peak -4.13 dBFS, trim -6.69 dB, makeup 6.12 dB
+       input x10.00 mix    out -24.91 dB K-RMS, peak -1.00 dBFS, trim -40.17 dB, makeup 0.03 dB
+       input x10.00 vocal  out -17.86 dB K-RMS, peak -1.00 dBFS, trim -32.71 dB, makeup 5.14 dB
+[PASS] Auto trim + auto gain: vocal at -40..+20 dB input always comes out at -18 dB  -- worst error 0.66 dB
+[PASS] Spiky mix (crest 22 dB): same level at every input, staged by peak (about -6 dBFS) not RMS  -- output -25.17..-24.19 dB K-RMS, staged input peak -5.72 dBFS
+[PASS] Headroom: output never exceeds the -1 dBFS ceiling, even at +20 dB input  -- max peak -1.000 dBFS
+[PASS] Auto gain: +12 dB high shelf does not change loudness  -- level change 0.42 dB
+[PASS] Auto trim: learns in 4 s, then holds (verse/chorus dynamics kept)  -- trim -6.19 dB at 6 s and -6.19 dB at 14 s
+[PASS] Auto gain is slow: a +6 dB chorus still comes out louder  -- chorus - verse = 6.27 dB
+[PASS] Auto trim: Relearn unlocks
+[PASS] State: save -> load -> save is identical (20 random settings incl. learned trim)
+[PASS] State: reloaded instance sounds bit-identical
+[PASS] State: garbage rejected, NaN/out-of-range values clamped, unknown keys ignored
+[PASS] No NaN/Inf: 40 random configs (22k-192k, random 1-2048 blocks, +60 dB, NaN/Inf input, absurd params)
+[PASS] Ceiling holds under fuzz
+[PASS] Denormals: CPU flush-to-zero OFF, 20 s decay tail  -- 0 subnormal samples, subnormal state: no
+[PASS] Real-time: 0 heap allocations in process() (12 presets, relearn, meters)  -- 0 allocations
+[PASS] Concurrent UI preset/state changes during playback: valid output  -- peak 0.662
+[PASS] Block-size invariance: blocks 1/7/64/333/512/1024/random vs 4096 (3 presets, gate on)  -- max diff 0 (bit-identical)
+[PASS] Sample-rate invariance 44.1/88.2/96/192k vs 48k (Universal)  -- worst diffs: trim 0.03 dB, avg GR 0.18 dB, output level 0.20 dB, resonance cut 0.00 dB
+       preset Universal        out -24.7 dB K-RMS, peak -2.7 dBFS, max GR 3.1 dB, max clean cut 0.0 dB
+       preset Lead Vocal       out -24.9 dB K-RMS, peak -2.6 dBFS, max GR 3.6 dB, max clean cut 0.0 dB
+       preset Backing Vocals   out -24.8 dB K-RMS, peak -3.0 dBFS, max GR 3.8 dB, max clean cut 0.0 dB
+       preset Acoustic Guitar  out -24.6 dB K-RMS, peak -2.9 dBFS, max GR 2.9 dB, max clean cut 0.0 dB
+       preset Electric Guitar  out -24.9 dB K-RMS, peak -5.7 dBFS, max GR 2.8 dB, max clean cut 0.0 dB
+       preset Bass             out -24.9 dB K-RMS, peak -3.8 dBFS, max GR 3.4 dB, max clean cut 0.0 dB
+       preset Kick             out -24.5 dB K-RMS, peak -2.0 dBFS, max GR 3.2 dB, max clean cut 0.0 dB
+       preset Snare            out -24.5 dB K-RMS, peak -1.5 dBFS, max GR 3.3 dB, max clean cut 0.0 dB
+       preset Drum Bus         out -24.5 dB K-RMS, peak -2.8 dBFS, max GR 2.9 dB, max clean cut 0.0 dB
+       preset Piano / Keys     out -24.7 dB K-RMS, peak -2.8 dBFS, max GR 2.4 dB, max clean cut 0.0 dB
+       preset Synth / Pad      out -24.9 dB K-RMS, peak -5.8 dBFS, max GR 2.7 dB, max clean cut 0.0 dB
+       preset 808              out -24.9 dB K-RMS, peak -3.6 dBFS, max GR 3.0 dB, max clean cut 0.0 dB
+[PASS] All 12 presets: finite output
+[PASS] All 12 presets: same output level on the same source (steady level into OMEGA)  -- -24.95..-24.47 dB K-RMS
+[PASS] All 12 presets: peaks under the -1 dBFS ceiling  -- max -1.48 dBFS
+[PASS] All 12 presets: GR within each preset's cap (<= 6 dB)  -- max 3.79 dB
+
+95 passed, 0 failed

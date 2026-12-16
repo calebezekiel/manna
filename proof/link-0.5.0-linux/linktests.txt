@@ -1,0 +1,34 @@
+[PASS] Link up with no ALPHA: OMEGA maps the shared v1 block and leads its group
+[PASS] No ALPHA: nothing is sent, nothing breaks
+[PASS] Warm-up: no suggestion until a track has played 3 s  -- first send 3.86 s after the tracks started
+[PASS] Limits: every suggestion inside -6..+3 dB level / +-3 dB per band, on the 0.5 dB grid, first move <= 1 dB  -- largest first move 1.0 dB
+[PASS] Steady music: suggestions converge to the plan, then nothing more is sent (no flutter)  -- vocal 1.0 dB, bass -3.0 dB, keys -3.0 dB
+[PASS] Unmasking: keys get room at 2-4 kHz while a vocal plays  -- keys 2k -1.5, 4k -1.5 dB
+[PASS] Limits at extremes: a +20 LUFS track with a +28 dB lump: level pulled down hard but never below -6 dB, the lump cut capped at -3 dB  -- level -5.5, 1 kHz -3.0
+[PASS] Garbage from a track (NaN / Inf / unknown role written raw into the slot) never produces a bad suggestion  -- sends during garbage: 3
+[PASS] Stale ALPHA (no heartbeat 1.5 s): left out of the mix, its last suggestion held untouched
+[PASS] Transport stopped (ALPHA sends empty windows): every suggestion held, nothing sent
+[PASS] Duplicated ALPHA: gets its own slot and the same suggestion as its twin  -- slots 2 / 3
+[PASS] Slot reused by a new ALPHA (new token): OMEGA starts that track from scratch
+[PASS] Offline bounce: OMEGA sends nothing new, so the bounce plays exactly what was latched
+[PASS] After the bounce: suggestions resume
+[PASS] Second OMEGA in the same group: waits on standby, writes nothing
+[PASS] Leader removed: the standby OMEGA takes over at once, with new serials ALPHA will accept
+[PASS] Crashed OMEGA (token left, heartbeat stopped): a new OMEGA waits 3 s, then takes the group over
+[PASS] Link switched off: OMEGA resigns (ALPHA shows not connected); back on: reconnects and resends
+[PASS] Determinism: same music, fresh OMEGA, same suggestions at every step (so a reloaded session lands on the same values)
+[PASS] Incompatible link (other size, or protocol version 2): link stays off, OMEGA never writes
+[PASS] Cross-process: an ALPHA in another process links through the shared block and receives OMEGA's suggestion  -- live tracks 2
+[PASS] kill -9 of that ALPHA's process: OMEGA drops it within 1.5 s, keeps serving the rest
+[PASS] ALPHA 0.18 patch: ALPHA maps the same shared block (not a private static)
+[PASS] Four real ALPHAs: OMEGA receives each track's role, level and tone  -- roles 4 2 3 6 (slots held 5, live 4)
+[PASS] Every ALPHA shows exactly what OMEGA sent (level + its 5 EQ bands)  -- vocal 1.5 dB, bass -2.5 dB, keys -2.5 dB
+[PASS] Suggest (default): vocal, drums and keys ALPHAs keep their sound, no link offset applied
+[PASS] Follow (bass only): OMEGA's level and EQ latched into that ALPHA's link layer  -- bass level -2.5 dB, 80 Hz -0.50 dB
+[PASS] OMEGA removed: ALPHAs show not connected, the bass keeps its latched Follow values
+[PASS] Session recall: the Follow ALPHA reloads with Follow on and the same latched values
+[PASS] Reconnect: a new OMEGA leads, its serials are accepted, and the bass lands within one 0.5 dB step of before  -- before -2.5 dB, after -2.5 dB
+[INFO] link worker,   4 live ALPHAs: 1.6 us per pass = 0.005 % of one core at 30 passes/s (audio thread: 0)
+[INFO] link worker, 128 live ALPHAs: 38.1 us per pass = 0.114 % of one core at 30 passes/s (audio thread: 0)
+
+30 passed, 0 failed
