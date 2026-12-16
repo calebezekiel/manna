@@ -1,5 +1,5 @@
 diff --git a/src/LinkWorker.h b/src/LinkWorker.h
-index 4a73ab3..e6d8eca 100644
+index 4a73ab3..e8a96ee 100644
 --- a/src/LinkWorker.h
 +++ b/src/LinkWorker.h
 @@ -9,8 +9,9 @@
@@ -8,13 +8,13 @@ index 4a73ab3..e6d8eca 100644
  // Registration (add/remove) happens on the message thread; the registry mutex is never touched by audio.
 -// Same-process bus for now (most hosts); the shared-memory transport for sandboxed hosts comes with the
 -// Mac host matrix test.
-+// 0.18: the bus lives in the named shared COVENANT block (covenant/CovenantShm.h, link group 1), so OMEGA's
-+// separate plugin binary (same host process or another one) sees the same slots. If the host refuses shared
++// 0.18: the bus lives in the named shared COVENANT block (covenant/CovenantShm.h, link group 1), scoped to this
++// host process, so OMEGA's separate plugin binary in the same session sees the same slots and another session never does. If the host refuses shared
 +// memory, ALPHA falls back to a private bus: link off, everything else unchanged.
  #pragma once
  #include <atomic>
  #include <chrono>
-@@ -22,19 +23,21 @@
+@@ -22,19 +23,22 @@
  #include "AlphaEngine.h"
  #include "covenant/BandAnalyzer.h"
  #include "covenant/CovenantBus.h"
@@ -32,13 +32,14 @@ index 4a73ab3..e6d8eca 100644
      // Message thread. Starts the worker with the first instance.
      void add(AlphaEngine* e) {
          std::lock_guard<std::mutex> lk(m);
++        if (count == 0 && shm.block() == nullptr) openBus();
          for (auto& en : entries) if (en.e == nullptr) {
 -            en = Entry{}; en.e = e; en.token = nextToken(); en.slot = covenant::claimSlot(busMem, en.token, 1, nowMs());
-+            en = Entry{}; en.e = e; en.token = nextToken(); en.slot = covenant::claimSlot(busMem(), en.token, 1, nowMs());
++            en = Entry{}; en.e = e; en.token = nextToken(); en.slot = covenant::claimSlot(busMem(), en.token, covenant::processId(), nowMs());
              en.readIdx = e->linkWriteIndex();
              ++count; break;
          }
-@@ -46,7 +49,7 @@ public:
+@@ -46,13 +50,15 @@ public:
          {
              std::lock_guard<std::mutex> lk(m);
              for (auto& en : entries) if (en.e == e) {
@@ -47,7 +48,15 @@ index 4a73ab3..e6d8eca 100644
                  en = Entry{}; --count; break;
              }
              stop = count == 0 && running.load();
-@@ -63,11 +66,14 @@ public:
+             if (stop) running = false;
+         }
+         if (stop && th.joinable()) th.join();
++        std::lock_guard<std::mutex> lk(m);
++        if (count == 0 && !running.load()) closeBus();   // last ALPHA gone: release the block (its name goes with the last user)
+     }
+     int slotOf(const AlphaEngine* e) {
+         std::lock_guard<std::mutex> lk(m);
+@@ -63,11 +69,14 @@ public:
      void pollNow() {
          std::lock_guard<std::mutex> lk(m);
          const uint64_t now = nowMs();
@@ -64,7 +73,7 @@ index 4a73ab3..e6d8eca 100644
              if (e.sampleRate() != en.sr) { en.sr = e.sampleRate(); en.an.prepare(en.sr); en.pow = 0.0; }
              // drain the ring (if the worker fell far behind, analyse only the newest 4096 samples)
              const uint32_t w = e.linkWriteIndex();
-@@ -89,11 +95,11 @@ public:
+@@ -89,11 +98,11 @@ public:
              s.role = toCovenant(e.activeRole());
              s.gainReductionDb = e.compGrDbNow();
              s.ppq = 0.0f;   // transport position for session matching: comes with the shared-memory transport
@@ -78,16 +87,17 @@ index 4a73ab3..e6d8eca 100644
                  en.lastSerial = sg.serial; en.applied = false;
                  float b5[5];
                  b5[0] = 0.5f * (sg.bandGainDb[1] + sg.bandGainDb[2]);   // 63 + 125 Hz  -> 80 Hz shelf
-@@ -139,8 +145,15 @@ private:
+@@ -139,8 +148,16 @@ private:
      void loop() {
          while (running.load()) { pollNow(); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
      }
 -    LinkWorker() { covenant::init(busMem); }
 -    static covenant::Bus busMem;
-+    LinkWorker() {
-+        covenant::init(privateBus);
++    LinkWorker() { covenant::init(privateBus); openBus(); }
++    void openBus() {
 +        if (shm.open(1) == covenant::LinkStatus::Ok) { busPtr = &shm.block()->bus; hbPtr = &shm.block()->omegaHeartbeat; }
 +    }
++    void closeBus() { busPtr = &privateBus; hbPtr = nullptr; shm.close(); }
 +    covenant::Bus& busMem() noexcept { return *busPtr; }
 +    static covenant::Bus privateBus;
 +    covenant::SharedBusMapping shm;
@@ -96,7 +106,7 @@ index 4a73ab3..e6d8eca 100644
      Entry entries[covenant::kMaxSlots];
      int count = 0;
      std::mutex m;
-@@ -149,6 +162,6 @@ private:
+@@ -149,6 +166,6 @@ private:
      std::mt19937_64 rng{std::random_device{}()};
  };
  
@@ -106,10 +116,10 @@ index 4a73ab3..e6d8eca 100644
  } // namespace alpha
 diff --git a/src/covenant/CovenantShm.h b/src/covenant/CovenantShm.h
 new file mode 100644
-index 0000000..66b59dc
+index 0000000..888f2db
 --- /dev/null
 +++ b/src/covenant/CovenantShm.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,189 @@
 +// COVENANT link: the shared-memory transport (ADR-001 section 1).
 +//
 +// ALPHA 0.17 kept its covenant::Bus in a static inside its own plugin binary. A separate OMEGA binary can never
@@ -117,9 +127,15 @@ index 0000000..66b59dc
 +// that block, shared verbatim by ALPHA and OMEGA. The covenant::Bus layout, magic and kVersion (1) are unchanged:
 +// this is the same v1 protocol on a transport both binaries can reach, not a second protocol.
 +//
-+// Block = covenant::Bus followed by one appended field: OMEGA's heartbeat. ALPHA 0.17 only knew "omegaOwner != 0";
-+// with the heartbeat, a crashed OMEGA (owner never cleared) is seen as gone after kOmegaStaleMs, and a new OMEGA can
-+// take over. Appending keeps every v1 offset identical.
++// Block = covenant::Bus followed by appended fields: OMEGA's heartbeat (ALPHA 0.17 only knew "omegaOwner != 0"; with
++// the heartbeat a crashed OMEGA is seen as gone after kOmegaStaleMs and a new OMEGA can take over) and the block's
++// open/close bookkeeping. Appending keeps every v1 offset identical.
++//
++// SESSION SCOPE: one block per host PROCESS (the segment name carries the process id). A DAW session is one process,
++// so ALPHA and OMEGA in the same session always meet, and two sessions on one machine (two DAWs, a DAW and a separate
++// bounce/render process) can never see each other's tracks or leader. Within one process, link groups 1..8 split
++// further. Limit: a host that runs ALPHA and OMEGA in different sandbox processes does not link (link off, safe).
++// The last user of a block unlinks its name, so nothing is left behind after a normal close.
 +//
 +// THREADING: open()/close() on the message thread only (system calls). The mapped memory itself follows
 +// CovenantBus.h's real-time contract. Nothing here is ever called from an audio thread.
@@ -153,21 +169,47 @@ index 0000000..66b59dc
 +struct SharedBlock {
 +    Bus bus;
 +    alignas(64) std::atomic<uint64_t> omegaHeartbeat{0};   // steady-clock ms, written by the leading OMEGA
++    std::atomic<uint32_t> openLock{0};   // guards refs/closing (open/close only, never audio)
++    std::atomic<uint32_t> refs{0};       // live mappings in this process
++    std::atomic<uint32_t> closing{0};    // name already unlinked: whoever still opens it must start a new one
 +};
 +static_assert(sizeof(SharedBlock) > sizeof(Bus), "heartbeat is appended after the v1 bus");
 +
 +enum class LinkStatus : int { Off = 0, Ok = 1, Unavailable = 2, Incompatible = 3 };
 +
-+// Segment name: per user, per group, carries the protocol generation. <= 31 chars (macOS PSHMNAMLEN).
-+inline void segmentName(int group, char* out, size_t cap) noexcept {
++inline uint32_t processId() noexcept {
++#if defined(_WIN32)
++    return (uint32_t) GetCurrentProcessId();
++#else
++    return (uint32_t) ::getpid();
++#endif
++}
++
++// Segment name: per host process, per group, carries the protocol generation. <= 31 chars (macOS PSHMNAMLEN).
++inline void segmentName(int group, char* out, size_t cap, uint32_t pid = processId()) noexcept {
 +    if (group < 1) group = 1;
 +    if (group > kMaxGroups) group = kMaxGroups;
 +#if defined(_WIN32)
-+    std::snprintf(out, cap, "Local\\316cov%u.g%d", (unsigned) kVersion, group);
++    std::snprintf(out, cap, "Local\\316cov%u.p%u.g%d", (unsigned) kVersion, (unsigned) pid, group);
 +#else
-+    std::snprintf(out, cap, "/316cov%u.u%u.g%d", (unsigned) kVersion, (unsigned) ::getuid(), group);
++    std::snprintf(out, cap, "/316cov%u.p%u.g%d", (unsigned) kVersion, (unsigned) pid, group);
 +#endif
 +}
++
++// open/close bookkeeping lock. Only message/worker threads take it, for a few instructions. A block left behind by a
++// crashed process whose id was later reused could hold it forever, so after ~200 ms it is taken anyway.
++inline void lockBlock(SharedBlock& b) noexcept {
++    for (int i = 0; b.openLock.exchange(1, std::memory_order_acquire) != 0; ++i) {
++        if (i > 200000) { b.openLock.store(1, std::memory_order_relaxed); return; }
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++#if defined(_WIN32)
++        if ((i & 1023) == 1023) Sleep(0);
++#else
++        if ((i & 1023) == 1023) ::usleep(1000);
++#endif
++    }
++}
++inline void unlockBlock(SharedBlock& b) noexcept { b.openLock.store(0, std::memory_order_release); }
 +
 +class SharedBusMapping {
 +public:
@@ -179,6 +221,40 @@ index 0000000..66b59dc
 +    // Message thread. Maps (creating if needed) the segment for this group and validates it.
 +    LinkStatus open(int group) noexcept {
 +        close();
++        for (int attempt = 0; attempt < 4; ++attempt) {
++            const LinkStatus r = openOnce(group);
++            if (r != LinkStatus::Ok || blk == nullptr) return r;
++            lockBlock(*blk);
++            const bool dying = blk->closing.load(std::memory_order_acquire) != 0;
++            if (!dying) blk->refs.fetch_add(1, std::memory_order_acq_rel);
++            unlockBlock(*blk);
++            if (!dying) return st;
++            unmap();                                   // raced with the last close: its name is gone, open a fresh one
++        }
++        return st = LinkStatus::Unavailable;
++    }
++
++    void close() noexcept {
++        if (blk != nullptr && st == LinkStatus::Ok) {
++            lockBlock(*blk);
++            if (blk->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
++                blk->closing.store(1, std::memory_order_release);
++#if !defined(_WIN32)
++                char name[64]; segmentName(grp, name, sizeof name);
++                ::shm_unlink(name);                    // Windows frees the mapping with its last handle
++#endif
++            }
++            unlockBlock(*blk);
++        }
++        unmap();
++    }
++
++    SharedBlock* block() const noexcept { return blk; }
++    LinkStatus status() const noexcept { return st; }
++    int group() const noexcept { return grp; }
++
++private:
++    LinkStatus openOnce(int group) noexcept {
 +        char name[64];
 +        segmentName(group, name, sizeof name);
 +        const size_t want = sizeof(SharedBlock);
@@ -207,12 +283,12 @@ index 0000000..66b59dc
 +#endif
 +        blk = static_cast<SharedBlock*>(mem);
 +        init(blk->bus);
-+        if (!compatible(blk->bus)) { close(); return st = LinkStatus::Incompatible; }
++        if (!compatible(blk->bus)) { unmap(); return st = LinkStatus::Incompatible; }
 +        grp = group;
 +        return st = LinkStatus::Ok;
 +    }
 +
-+    void close() noexcept {
++    void unmap() noexcept {
 +#if defined(_WIN32)
 +        if (mem != nullptr) UnmapViewOfFile(mem);
 +        if (handle != nullptr) CloseHandle(handle);
@@ -223,11 +299,6 @@ index 0000000..66b59dc
 +        mem = nullptr; blk = nullptr; st = LinkStatus::Off; grp = 0;
 +    }
 +
-+    SharedBlock* block() const noexcept { return blk; }
-+    LinkStatus status() const noexcept { return st; }
-+    int group() const noexcept { return grp; }
-+
-+private:
 +    void* mem = nullptr;
 +    SharedBlock* blk = nullptr;
 +    LinkStatus st = LinkStatus::Off;

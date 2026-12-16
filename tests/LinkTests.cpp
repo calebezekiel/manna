@@ -202,10 +202,10 @@ static void testSynthetic() {
         Client c; c.group = 8; hub.add(&c); hub.pollAt(T += 33);
         const bool inc = tr == 0 && c.status.load() == (int) cv::LinkStatus::Incompatible && c.role.load() == (int) Role::Off;
         hub.remove(&c); clearGroup(8);
-        clearGroup(6); { cv::SharedBusMapping mm; mm.open(6); mm.block()->bus.version.store(2); }
+        clearGroup(6); cv::SharedBusMapping mm; mm.open(6); mm.block()->bus.version.store(2);   // a "v2" user holds the block
         Client d; d.group = 6; hub.add(&d); hub.pollAt(T += 33);
-        const bool inc2 = d.status.load() == (int) cv::LinkStatus::Incompatible && d.role.load() == (int) Role::Off;
-        hub.remove(&d); clearGroup(6);
+        const bool inc2 = d.status.load() == (int) cv::LinkStatus::Incompatible && d.role.load() == (int) Role::Off && mm.block()->bus.omegaOwner.load() == 0;
+        hub.remove(&d); mm.close(); clearGroup(6);
         check(inc && inc2, "Incompatible link (other size, or protocol version 2): link stays off, OMEGA never writes");
     }
     clearGroup(G); clearGroup(4);
@@ -233,39 +233,86 @@ static void b5(const Plan& p, float* o) {   // ALPHA 0.17's mapping of the 10 ba
     o[3] = 0.5f * (p.bandDb[6] + p.bandDb[7]); o[4] = 0.5f * (p.bandDb[8] + p.bandDb[9]);
 }
 
-// ---------------------------------------------------------------- C: ALPHA in another process
-static void testCrossProcess() {
+// ---------------------------------------------------------------- C: separate host sessions never cross-link
+// Each host process is one DAW session. Here: this process (session P) plus two other processes on the same machine:
+// session A (its own ALPHA + OMEGA, e.g. a second DAW) and session R (ALPHA only, e.g. a separate bounce/render
+// process). Every one of them uses link group 1.
+static bool segmentExists(uint32_t pid, int g) { char n[64]; cv::segmentName(g, n, sizeof n, pid); std::string p = std::string("/dev/shm") + n; return access(p.c_str(), F_OK) == 0; }
+
+static void testSessions() {
     auto& hub = Hub::get(); hub.setAutoThread(true);
-    auto* res = static_cast<std::atomic<int>*>(mmap(nullptr, 64, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
-    res[0] = 0; res[1] = 0;
-    const pid_t kid = fork();
-    if (kid == 0) {   // the "other host process": one ALPHA, its own mapping of the shared block
-        RealAlpha a(alpha::Role::Vocal); auto& lw = alpha::LinkWorker::get(); lw.add(&a.e);
-        res[1] = lw.transport() == cv::LinkStatus::Ok ? 1 : 0;
-        for (int i = 0; i < 400; ++i) { a.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); if (a.e.linkConnected.load() && a.e.sugLevelDb.load() != 0.0f) res[0] = 1; }
-        lw.remove(&a.e); _exit(0);
+    auto* res = static_cast<std::atomic<int>*>(mmap(nullptr, 256, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    for (int i = 0; i < 16; ++i) res[i] = 0;
+    // res: [0] A ALPHA got its OMEGA's suggestion, [1] A OMEGA max live tracks, [2] A OMEGA led, [3] R ALPHA ever saw an OMEGA,
+    //      [4] R ALPHA ever got a suggestion, [5] parent says done, [6] A ready, [7] R ready
+    const pid_t a = fork();
+    if (a == 0) {
+        RealAlpha al(alpha::Role::Vocal), al2(alpha::Role::Instrument); auto& lw = alpha::LinkWorker::get(); lw.add(&al.e); lw.add(&al2.e);
+        Client om; om.group = 1; Hub::get().setAutoThread(true); Hub::get().add(&om); res[6] = 1;
+        for (int i = 0; i < 400 && res[5].load() == 0; ++i) {
+            al.run(1600); al2.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            res[1] = std::max(res[1].load(), om.liveTracks.load());
+            if (om.role.load() == (int) Role::Leader) res[2] = 1;
+            if (al2.e.linkConnected.load() && al2.e.sugBandDb[3].load() != 0.0f) res[0] = 1;   // keys: room made for A's vocal
+        }
+        Hub::get().remove(&om); lw.remove(&al.e); lw.remove(&al2.e); _exit(0);
     }
-    RealAlpha mine(alpha::Role::Bass); auto& lw = alpha::LinkWorker::get(); lw.add(&mine.e);
+    const pid_t r = fork();
+    if (r == 0) {
+        RealAlpha al(alpha::Role::Bass); auto& lw = alpha::LinkWorker::get(); lw.add(&al.e); res[7] = 1;
+        for (int i = 0; i < 400 && res[5].load() == 0; ++i) {
+            al.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            if (al.e.linkConnected.load()) res[3] = 1;
+            if (al.e.sugLevelDb.load() != 0.0f) res[4] = 1;
+            for (int q = 0; q < 5; ++q) if (al.e.sugBandDb[q].load() != 0.0f) res[4] = 1;
+        }
+        lw.remove(&al.e); _exit(0);
+    }
+    RealAlpha mine(alpha::Role::Bass), mine2(alpha::Role::Instrument); auto& lw = alpha::LinkWorker::get(); lw.add(&mine.e); lw.add(&mine2.e);
     Client om; om.group = 1; hub.add(&om);
-    for (int i = 0; i < 300 && res[0].load() == 0; ++i) { mine.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
-    const int liveBefore = om.liveTracks.load();
-    check(res[1].load() == 1 && res[0].load() == 1 && liveBefore == 2,
-          "Cross-process: an ALPHA in another process links through the shared block and receives OMEGA's suggestion", fmt("live tracks %.0f", liveBefore));
-    kill(kid, SIGKILL); waitpid(kid, nullptr, 0);   // that host crashes: its slot keeps its owner, the heartbeat stops
-    for (int i = 0; i < 70; ++i) { mine.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
-    check(om.liveTracks.load() == 1 && om.role.load() == (int) Role::Leader, "kill -9 of that ALPHA's process: OMEGA drops it within 1.5 s, keeps serving the rest");
-    hub.remove(&om); lw.remove(&mine.e);
-    munmap(res, 64);
+    while (res[6].load() == 0 || res[7].load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    int maxLive = 0; bool mineGot = false;
+    for (int i = 0; i < 300; ++i) {
+        mine.run(1600); mine2.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        maxLive = std::max(maxLive, om.liveTracks.load());
+        mineGot = mineGot || (mine.e.linkConnected.load() && (mine.e.sugLevelDb.load() != 0.0f || mine.e.sugBandDb[0].load() != 0.0f));
+        if (i > 200 && res[0].load() == 1 && mineGot) break;
+    }
+    const bool parentLeads = om.role.load() == (int) Role::Leader;
+    res[5] = 1; waitpid(a, nullptr, 0); waitpid(r, nullptr, 0);
+    check(cv::processId() != (uint32_t) a && segmentExists(cv::processId(), 1), "Each host process has its own link block (name carries the process id)");
+    check(parentLeads && res[2].load() == 1 && maxLive == 2 && mineGot,
+          "Session P: its OMEGA leads and sees only its own 2 ALPHAs (not session A's or the render process's)", fmt("max live tracks seen %.0f", maxLive));
+    check(res[0].load() == 1 && res[1].load() == 2 && res[2].load() == 1,
+          "Session A (second DAW, same group): its OMEGA also leads, sees only its own 2 ALPHAs, which get its suggestions", fmt("A's OMEGA max live tracks %.0f", res[1].load()));
+    check(res[3].load() == 0 && res[4].load() == 0, "Separate render process with ALPHA only: never sees either OMEGA, never gets a suggestion");
+    check(!segmentExists((uint32_t) a, 1) && !segmentExists((uint32_t) r, 1), "Sessions that closed normally leave no shared block behind");
+    // a session that crashes (kill -9) cannot disturb this one
+    const pid_t k = fork();
+    if (k == 0) { RealAlpha al(alpha::Role::Vocal); alpha::LinkWorker::get().add(&al.e); Client o; o.group = 1; Hub::get().add(&o); for (;;) { al.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); } }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500)); kill(k, SIGKILL); waitpid(k, nullptr, 0);
+    for (int i = 0; i < 70; ++i) { mine.run(1600); mine2.run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
+    const bool crashedLeft = segmentExists((uint32_t) k, 1);
+    check(om.liveTracks.load() == 2 && om.role.load() == (int) Role::Leader, "Another session killed with -9 next to this one: no effect here",
+          crashedLeft ? "its block stays in /dev/shm until reboot (~50 KB)" : "");
+    { char n[64]; cv::segmentName(1, n, sizeof n, (uint32_t) k); shm_unlink(n); }
+    // same process, two mappings: the last close removes the name, and a reopen starts clean
+    hub.remove(&om); lw.remove(&mine.e); lw.remove(&mine2.e);
+    { cv::SharedBusMapping m1, m2; m1.open(2); m2.open(2); const bool same = m1.block() != nullptr && m2.block() != nullptr && m1.block()->refs.load() == 2;
+      m1.close(); const bool still = segmentExists(cv::processId(), 2); m2.close(); const bool gone = !segmentExists(cv::processId(), 2);
+      cv::SharedBusMapping m3; m3.open(2); const bool fresh = m3.block() != nullptr && m3.block()->refs.load() == 1 && m3.block()->closing.load() == 0; m3.close();
+      check(same && still && gone && fresh, "Block lifetime: shared while anyone in the process uses it, removed by the last close, reopened clean"); }
+    munmap(res, 256);
 }
 
 // ---------------------------------------------------------------- B: four real ALPHAs, Suggest vs Follow, recall
 static void testRealAlphas() {
     auto& hub = Hub::get(); hub.setAutoThread(true); auto& lw = alpha::LinkWorker::get();
-    check(lw.transport() == cv::LinkStatus::Ok, "ALPHA 0.18 patch: ALPHA maps the same shared block (not a private static)");
     RealAlpha voc(alpha::Role::Vocal), bas(alpha::Role::Bass), drm(alpha::Role::Drums), key(alpha::Role::Instrument);
     RealAlpha* all[4] = { &voc, &bas, &drm, &key };
     bas.e.params().linkFollow = true;                                   // Follow is opt-in per ALPHA: only the bass
     for (auto* a : all) lw.add(&a->e);
+    check(lw.transport() == cv::LinkStatus::Ok, "ALPHA 0.18 patch: ALPHA maps the same shared block (not a private static)");
     Client om; om.group = 1; hub.add(&om);
     for (int i = 0; i < 9000 / 33; ++i) { for (auto* a : all) a->run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
     TrackView tv[8]; const int n = hub.copyTracks(&om, tv, 8);
@@ -332,7 +379,7 @@ static void benchWorker() {
 
 int main() {
     testSynthetic();
-    testCrossProcess();
+    testSessions();
     testRealAlphas();
     benchWorker();
     std::printf("\n%d passed, %d failed\n", passed, failed);

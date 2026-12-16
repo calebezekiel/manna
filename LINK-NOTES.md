@@ -17,10 +17,22 @@ Not merged anywhere; nothing built here was installed, packaged or sent to the M
 
 **Gap found:** ALPHA 0.17's bus is a static inside ALPHA's own binary. A separate OMEGA.vst3 cannot see it, even in
 the same host process, so the 0.17 link can never connect to a real OMEGA. Fix, without a second protocol:
-`Source/covenant/CovenantShm.h` maps the same v1 `Bus` from a named shared-memory block (`/316cov1.u<uid>.g<group>`,
-Windows `Local\316cov1.g<group>`), plus one field appended after the bus: OMEGA's heartbeat, so a crashed OMEGA reads
-as gone after 3 s. Every v1 offset is unchanged. ALPHA needs the matching ~40-line change:
+`Source/covenant/CovenantShm.h` maps the same v1 `Bus` from a named shared-memory block, plus fields appended after
+the bus: OMEGA's heartbeat (a crashed OMEGA reads as gone after 3 s) and open/close bookkeeping. Every v1 offset is
+unchanged. ALPHA needs the matching ~50-line change:
 `companion/alpha-0.18-shared-bus.patch` (not applied to the ALPHA thread's code; that merge is separate).
+
+## Session scope (no cross-linking between host sessions)
+The block is **one per host process**: `/316cov1.p<pid>.g<group>` (Windows `Local\316cov1.p<pid>.g<group>`).
+A DAW session is one process, so ALPHA and OMEGA in it always meet; two DAWs, two DAW instances, or a DAW plus a
+separate bounce/render process can never see each other's tracks or leader, whatever their link group. Link groups
+1–8 split further inside one process. The block is refcounted; the last ALPHA/OMEGA to close removes its name, so a
+normal quit leaves nothing in shared memory (a crashed host may leave one ~50 KB block until reboot; a later process
+that reuses the same id ignores its stale slots by heartbeat). ALPHA passes its real process id to `claimSlot`.
+Limit: hosts that run ALPHA and OMEGA in *different* sandbox processes (e.g. Bitwig "individually", Reaper
+"separate process" bridging) do not link; the link stays off and both plugins work normally. Not covered: two
+projects playing at once inside one host process (e.g. Reaper project tabs) — use different link groups; transport
+(ppq) matching would close this and needs ALPHA to publish ppq (it sends 0 today).
 
 ## What changed in OMEGA
 - `Source/link/OmegaLink.h` (new): one link worker thread per OMEGA binary (~30 Hz). Leads the group (a second OMEGA
@@ -51,9 +63,11 @@ run by hand for these results; the script as a whole was syntax-checked, not run
 | OMEGA.vst3 + 4 ALPHA.vst3 as separate binaries, one process | suggestion arrives; Follow (bass) latched −1.0 dB / 80 Hz −0.5 dB; Suggest ALPHAs 0.0 |
 | Session recall + offline bounce, twice | latched value kept; two bounces bit-identical |
 | Default link settings add nothing to OMEGA's state | PASS |
-| Link tests (synthetic, cross-process + kill −9, 4 real ALPHA engines) | **30/30**; TSan 30/30 clean; ASan+UBSan 30/30 clean |
+| Link tests (synthetic, separate sessions + kill −9, block lifetime, 4 real ALPHA engines) | **35/35**; TSan 35/35 clean; ASan+UBSan 35/35 clean |
+| Separate sessions: this process + a second "DAW" (ALPHA+OMEGA) + a render process (ALPHA only), all group 1 | each OMEGA leads and sees only its own 2 ALPHAs; render-process ALPHA never sees an OMEGA; no blocks left after exit |
+| Two OmegaLinkHost processes each running OMEGA.vst3 + 4 ALPHA.vst3 at the same time | both pass, same values as a solo run (bass −1.0 dB); 0 blocks left |
 | ALPHA 0.17 engine tests with the companion patch | 95/95 (same count as 0.17 proof) |
-| CPU, 96 kHz/512, 60 s, one pinned core, 7 interleaved runs | base median **2.18 %** [2.11–2.32], link median **2.16 %** [2.09–2.26]: no change (noise) |
+| CPU, 96 kHz/512, 60 s, one pinned core, 7 interleaved runs | base median **2.19 %** [2.06–2.31], link median **2.16 %** [2.10–2.40]: no change (noise) |
 | Link worker thread (not audio) | 1.6 µs/pass with 4 ALPHAs (0.005 % of a core), 38 µs with 128 (0.11 %) |
 | pluginval strictness 10, seed 316 | same 3 failures on **both** base and link (bool params not restored by setStateInformation): pre-existing in 0.5.0, not caused by the link |
 
