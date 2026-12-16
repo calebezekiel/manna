@@ -1,0 +1,17 @@
+# OMEGA 0.5.0: pinned engine source for ALPHA-link development
+
+Frozen December 15, 2026 Central time. This ZIP is the tested engine-source baseline, not the installed version, the latest UI branch, or an installer. Start OMEGA-side link work from a separate branch initialized from this verified snapshot; do not apply it over the current release checkout or the in-progress Onyx artwork branch. Hand the link changes back as a focused diff against this snapshot.
+
+**Source-set fingerprint (SHA-256 of SOURCE_SHA256SUMS.txt): `9eff13391189196f35858e3eb0074a0a14ddc21c539aee14c9c902172d7a619d`.**
+
+## Build and identify
+- Source layout and default build inputs are byte-for-byte from the native 0.5.0 benchmark candidate. All standard CMake-referenced assets are included. New Onyx UI work is intentionally excluded. The old editor in this snapshot is the benchmark editor; do not use it to replace the newer editor branches.
+- JUCE 8.0.6, upstream JUCE commit `51a8a6d7aeae7326956d747737ccf1575e61e209`; library dependency is not vendored. Existing CMake fetches the 8.0.6 tag by default, or set `JUCE_DIR` to a checkout at this exact commit. Leave the optional `OMEGA_CHECK` target off; the historic test tree isn't packaged. Prior native-run extracts are included as evidence, not as an executable benchmark harness.
+- Validate inputs after extraction from this directory: `shasum -a 256 -c SOURCE_SHA256SUMS.txt` (macOS) or `sha256sum -c SOURCE_SHA256SUMS.txt` (Linux). Standard Intel build command: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DOMEGA_CHECK=OFF -DJUCE_DIR=/path/to/JUCE`, then `cmake --build build --config Release --target OMEGA_VST3 OMEGA_AU`. Use a JUCE-compatible GUI/audio dependency setup on Linux; only VST3 is configured there. No platform compatibility or binary-reproducibility claim for other toolchains.
+- Plugin IDs, automation IDs, unrelated DSP, and recalled state must stay compatible. Keep the OMEGA receiver opt-in where it affects sound and preserve unlinked behavior. No locks, unbounded work, network, or disk I/O on the audio thread. Coordinate sender/receiver schema and version out of band, then verify in the same-session host.
+
+## Verified existing evidence, and what it does not prove
+- Signed x86_64 benchmark executable SHA-256: AU `72c85e52c52ce9931c3549a71afc34e7a2846db7f9992321191548194aef184f`; VST3 `abe80b16def89765f48ab455edfb85a82c9adf8fe5879354fec10463882906e7` (binaries not included).
+- Universal at 96 kHz, Intel native offline bench special-purpose render: AU medians 2.09% / 2.16%; VST3 2.1964% / 2.1407%, expressed as wall time relative to audio time. Prior comparison runs: AU 2.23% / 2.41%, VST3 2.4981% / 2.3795%. Native bench result, not a Live full-session meter or hardware-wide CPU percentage.
+- Six migrated-state native stereo audio renders matched sample-for-sample against the earlier comparison build; AU/VST3 native recall 14/14, 16/16 VST3 GLORY sweeps, 4/4 native mode-switch tests, and no Master ceiling misses in the included peak suites. Tests use fixtures, not Caleb's real mix.
+- This archive was checked against original source bytes, matching engine files in the later UI candidate, pinned artifact hashes and native logs. It was not rebuilt after export while the UI build was active. The live ALPHA–OMEGA link, final artwork, Ableton performance, real-mix listening and installer upgrade/rollback remain separate gates. This bundle is suitable for isolated receiver development, not for merge or public release.

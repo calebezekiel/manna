@@ -1,0 +1,15 @@
+ 1 Universal                SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 2 Hip-Hop / Trap           SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 3 Drill                    SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 4 Pop                      SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 5 R&B / Soul               SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 6 EDM / House              SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 7 Dubstep / Bass Music     SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 8 Rock / Alt               SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+ 9 Acoustic Singer-Songwriter SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+10 Worship / CCM            SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+11 Country (Nashville)      SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+12 Afrobeats / Latin        SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+13 Classic (the 0.1 sound)  SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+14 Metal                    SELECT/SELECT=EXACT RESTORE/RESTORE=EXACT SELECT/RESTORE=EXACT diff RMS -inf dBFS peak -inf dBFS differing samples=0 first differing frame=96000
+CONTROL selected=14/14 restored=14/14 mixed=14/14

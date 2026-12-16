@@ -1,0 +1,15 @@
+Program  0 Universal                 normalized=0.000000 state=1440 exact=PASS
+Program  1 Hip-Hop / Trap            normalized=0.076923 state=1433 exact=PASS
+Program  2 Drill                     normalized=0.153846 state=1423 exact=PASS
+Program  3 Pop                       normalized=0.230769 state=1408 exact=PASS
+Program  4 R&B / Soul                normalized=0.307692 state=1448 exact=PASS
+Program  5 EDM / House               normalized=0.384615 state=1444 exact=PASS
+Program  6 Dubstep / Bass Music      normalized=0.461538 state=1453 exact=PASS
+Program  7 Rock / Alt                normalized=0.538462 state=1443 exact=PASS
+Program  8 Acoustic Singer-Songwriter normalized=0.615385 state=1446 exact=PASS
+Program  9 Worship / CCM             normalized=0.692308 state=1433 exact=PASS
+Program 10 Country (Nashville)       normalized=0.769231 state=1438 exact=PASS
+Program 11 Afrobeats / Latin         normalized=0.846154 state=1435 exact=PASS
+Program 12 Classic (the 0.1 sound)   normalized=0.923077 state=1424 exact=PASS
+Program 13 Metal                     normalized=1.000000 state=1438 exact=PASS
+VST3 presets choice=14, named=14, exact PCM recall=14, distinct renders=91/91

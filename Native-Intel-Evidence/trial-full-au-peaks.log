@@ -1,0 +1,18 @@
+12kHz phase-offset sine, nominal -6.021 dBTP: Kaiser -6.0189, Annex 2 -5.9759, 8x sinc -6.0189
+48000 music universal applied -1.50 sample -1.6546 Annex -1.6500 16x -1.6408 target -1.5000 OK
+48000 music max-GLORY applied -1.50 sample -1.6629 Annex -1.6500 16x -1.6341 target -1.5000 OK
+48000 music classic applied -1.50 sample -1.6548 Annex -1.6500 16x -1.6406 target -1.5000 OK
+48000 music legacy-LIMITER applied -1.50 sample -1.6500 Annex -1.6033 16x -1.3929 target -1.5000 LEGACY comparison only
+48000 music Pop applied -1.50 sample -1.6633 Annex -1.6500 16x -1.6267 target -1.5000 OK
+48000 music Worship applied -1.50 sample -1.6633 Annex -1.6500 16x -1.6259 target -1.5000 OK
+48000 music Metal applied -1.50 sample -1.6622 Annex -1.6500 16x -1.6288 target -1.5000 OK
+48000 music Acoustic applied -1.00 sample -1.1645 Annex -1.1500 16x -1.1379 target -1.0000 OK
+96000 hot-harsh universal applied -1.50 sample -1.6624 Annex -1.6500 16x -1.6260 target -1.5000 OK
+96000 hot-harsh max-GLORY applied -1.50 sample -1.6510 Annex -1.6500 16x -1.6286 target -1.5000 OK
+96000 hot-harsh classic applied -1.50 sample -1.6593 Annex -1.6500 16x -1.6279 target -1.5000 OK
+96000 hot-harsh legacy-LIMITER applied -1.50 sample -1.6500 Annex -1.6512 16x -1.3868 target -1.5000 LEGACY comparison only
+96000 hot-harsh Pop applied -1.50 sample -1.6554 Annex -1.6500 16x -1.6350 target -1.5000 OK
+96000 hot-harsh Worship applied -1.50 sample -1.6711 Annex -1.6500 16x -1.6352 target -1.5000 OK
+96000 hot-harsh Metal applied -1.50 sample -1.6674 Annex -1.6500 16x -1.6338 target -1.5000 OK
+96000 hot-harsh Acoustic applied -1.00 sample -1.2161 Annex -1.1500 16x -1.1336 target -1.0000 OK
+16 native renders including two Legacy comparisons; 0 Master ceiling misses

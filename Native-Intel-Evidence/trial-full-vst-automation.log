@@ -1,0 +1,17 @@
+44100 Hz / 32 buffer: deterministic GLORY sweep changed audio, latency 106 samples
+44100 Hz / 257 buffer: deterministic GLORY sweep changed audio, latency 106 samples
+44100 Hz / 512 buffer: deterministic GLORY sweep changed audio, latency 106 samples
+44100 Hz / 2048 buffer: deterministic GLORY sweep changed audio, latency 106 samples
+48000 Hz / 32 buffer: deterministic GLORY sweep changed audio, latency 112 samples
+48000 Hz / 257 buffer: deterministic GLORY sweep changed audio, latency 112 samples
+48000 Hz / 512 buffer: deterministic GLORY sweep changed audio, latency 112 samples
+48000 Hz / 2048 buffer: deterministic GLORY sweep changed audio, latency 112 samples
+96000 Hz / 32 buffer: deterministic GLORY sweep changed audio, latency 184 samples
+96000 Hz / 257 buffer: deterministic GLORY sweep changed audio, latency 184 samples
+96000 Hz / 512 buffer: deterministic GLORY sweep changed audio, latency 184 samples
+96000 Hz / 2048 buffer: deterministic GLORY sweep changed audio, latency 184 samples
+192000 Hz / 32 buffer: deterministic GLORY sweep changed audio, latency 328 samples
+192000 Hz / 257 buffer: deterministic GLORY sweep changed audio, latency 328 samples
+192000 Hz / 512 buffer: deterministic GLORY sweep changed audio, latency 328 samples
+192000 Hz / 2048 buffer: deterministic GLORY sweep changed audio, latency 328 samples
+16/16 native VST3 real-time automation stress cases passed

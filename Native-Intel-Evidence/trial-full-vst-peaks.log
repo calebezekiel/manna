@@ -1,0 +1,15 @@
+48000 Hz Universal    sample -1.6546 Annex -1.6500 16x -1.6408 ceiling -1.50 PASS
+48000 Hz Max GLORY    sample -1.6629 Annex -1.6500 16x -1.6341 ceiling -1.50 PASS
+48000 Hz Classic      sample -1.6548 Annex -1.6500 16x -1.6406 ceiling -1.50 PASS
+48000 Hz Pop          sample -1.6633 Annex -1.6500 16x -1.6267 ceiling -1.50 PASS
+48000 Hz Worship      sample -1.6633 Annex -1.6500 16x -1.6259 ceiling -1.50 PASS
+48000 Hz Metal        sample -1.6622 Annex -1.6500 16x -1.6288 ceiling -1.50 PASS
+48000 Hz Acoustic     sample -1.1645 Annex -1.1500 16x -1.1379 ceiling -1.00 PASS
+96000 Hz Universal    sample -1.6624 Annex -1.6500 16x -1.6260 ceiling -1.50 PASS
+96000 Hz Max GLORY    sample -1.6510 Annex -1.6500 16x -1.6286 ceiling -1.50 PASS
+96000 Hz Classic      sample -1.6593 Annex -1.6500 16x -1.6279 ceiling -1.50 PASS
+96000 Hz Pop          sample -1.6554 Annex -1.6500 16x -1.6350 ceiling -1.50 PASS
+96000 Hz Worship      sample -1.6711 Annex -1.6500 16x -1.6352 ceiling -1.50 PASS
+96000 Hz Metal        sample -1.6674 Annex -1.6500 16x -1.6338 ceiling -1.50 PASS
+96000 Hz Acoustic     sample -1.2161 Annex -1.1500 16x -1.1336 ceiling -1.00 PASS
+14/14 VST3 Master peak checks passed

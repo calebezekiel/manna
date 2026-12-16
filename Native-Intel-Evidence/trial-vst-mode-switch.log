@@ -1,0 +1,5 @@
+44100 Hz latency 106 events 8 DC-drops 0 step 0.014044 vs-static 0.094185 block-exact 1 PASS
+48000 Hz latency 112 events 8 DC-drops 0 step 0.012910 vs-static 0.094187 block-exact 1 PASS
+96000 Hz latency 184 events 8 DC-drops 0 step 0.006475 vs-static 0.094185 block-exact 1 PASS
+192000 Hz latency 328 events 8 DC-drops 0 step 0.003243 vs-static 0.094183 block-exact 1 PASS
+4/4 native mode-switch checks passed
