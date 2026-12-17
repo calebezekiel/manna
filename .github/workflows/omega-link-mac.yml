@@ -23,13 +23,13 @@ jobs:
           git clone -q --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git ../J12
           git -C ../J6 rev-parse HEAD | tee -a logs-env.txt
           mkdir -p logs
-      - name: Sources (baseline = pinned ZIP commit; candidate = HEAD + recall fix; ALPHA 0.19.5)
+      - name: Sources (baseline = pinned ZIP commit; candidate = HEAD + recall fix; ALPHA 0.19.6)
         run: |
           git worktree add ../base a97cffb
           (cd ../base && shasum -a 256 -c SOURCE_SHA256SUMS.txt) | tee logs/baseline-manifest.txt
           git worktree add ../cand HEAD
           (cd ../cand && git apply "$GITHUB_WORKSPACE/ci/omega-0.5.0-bool-recall-fix.patch")
-          mkdir -p ../alpha && tar xzf ci/alpha-0.19.5-src.tar.gz -C ../alpha
+          mkdir -p ../alpha && tar xzf ci/alpha-0.19.6-src.tar.gz -C ../alpha
           shasum -a 256 ../cand/Source/covenant/CovenantShm.h ../alpha/src/covenant/CovenantShm.h ../alpha/src/LinkWorker.h | tee logs/link-file-hashes.txt
           cmp ../cand/Source/covenant/CovenantShm.h ../alpha/src/covenant/CovenantShm.h
       - name: Build OMEGA baseline (VST3) and candidate (VST3 + AU), x86_64
@@ -40,10 +40,9 @@ jobs:
           cmake --build ../build-base --config Release --target OMEGA_VST3 -j 4
           cmake --build ../build-cand --config Release --target OMEGA_VST3 OMEGA_AU -j 4
           lipo -info ../build-cand/OMEGA_artefacts/Release/VST3/OMEGA.vst3/Contents/MacOS/OMEGA | tee logs/arch.txt
-      - name: Build ALPHA 0.19.5 (engine + VST3), x86_64
+      - name: Build ALPHA 0.19.6 (engine + VST3), x86_64
         run: |
-          # CI-only workaround: ALPHA 0.19.5 has an unused private field that Apple clang -Werror rejects (reported to the ALPHA thread)
-          cmake -S ../alpha -B ../build-alpha -DCMAKE_CXX_FLAGS=-Wno-error=unused-private-field -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DALPHA_PLUGIN=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/../J12"
+          cmake -S ../alpha -B ../build-alpha -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DALPHA_PLUGIN=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/../J12"
           cmake --build ../build-alpha --config Release --target alpha_core alpha_tests Alpha_VST3 -j 4
           (cd ../build-alpha && ./alpha_tests) > logs/alpha-engine-tests.txt 2>&1; tail -1 logs/alpha-engine-tests.txt
       - name: Link tests on macOS (Darwin shared memory, real ALPHA engines, forked sessions)
