@@ -1,0 +1,23 @@
+diff --git a/Source/PluginProcessor.cpp b/Source/PluginProcessor.cpp
+index b6bfc4f..6e1255b 100644
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -280,6 +280,18 @@ void OmegaAudioProcessor::setStateInformation (const void* data, int size)
+                     && p->convertTo0to1 (saved) == p->getValue())
+                     raw->compare_exchange_strong (current, saved, std::memory_order_relaxed);
+             }
++            // A bool parameter keeps the raw host value it was last given (e.g. 0.58 = on), while APVTS caches the
++            // snapped value (1). replaceState() skips a bool whose saved value equals that snapped cache, so the
++            // parameter (and the host's copy of it) kept the un-snapped value. Re-apply such bools explicitly.
++            // The DSP value is already correct either way, so this changes what the host sees, never the sound.
++            for (auto child : restored)
++            {
++                if (! child.hasProperty ("value")) continue;
++                auto* b = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (child.getProperty ("id").toString()));
++                if (b == nullptr) continue;
++                const float want = static_cast<float> (child.getProperty ("value")) >= 0.5f ? 1.0f : 0.0f;
++                if (static_cast<juce::AudioProcessorParameter*> (b)->getValue() != want) b->setValueNotifyingHost (want);
++            }
+         }
+     const auto name = apvts.state.getProperty ("presetName").toString();
+     currentProgram = -1;

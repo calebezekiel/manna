@@ -1,0 +1,95 @@
+# OMEGA link + recall fix on a real Intel Mac runner (macos-15-intel). Builds and checks only:
+# no installer, no release, nothing published. Logs are uploaded as a workflow artifact.
+name: OMEGA link - Intel Mac gates
+on:
+  push:
+    branches: [claude/project-thread-ja4bnr]
+    paths: ['.github/workflows/omega-link-mac.yml', 'ci/**', 'Source/**', 'tests/**', 'CMakeLists.txt']
+  workflow_dispatch:
+
+jobs:
+  mac-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      ARCH: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Tools + pinned JUCE (OMEGA 8.0.6, ALPHA 8.0.12)
+        run: |
+          sw_vers | tee logs-env.txt; uname -m | tee -a logs-env.txt; clang++ --version | head -1 | tee -a logs-env.txt
+          git clone -q --depth 1 --branch 8.0.6 https://github.com/juce-framework/JUCE.git ../J6
+          git clone -q --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git ../J12
+          git -C ../J6 rev-parse HEAD | tee -a logs-env.txt
+          mkdir -p logs
+      - name: Sources (baseline = pinned ZIP commit; candidate = HEAD + recall fix; ALPHA 0.19.5)
+        run: |
+          git worktree add ../base a97cffb
+          (cd ../base && shasum -a 256 -c SOURCE_SHA256SUMS.txt) | tee logs/baseline-manifest.txt
+          git worktree add ../cand HEAD
+          (cd ../cand && git apply "$GITHUB_WORKSPACE/ci/omega-0.5.0-bool-recall-fix.patch")
+          mkdir -p ../alpha && tar xzf ci/alpha-0.19.5-src.tar.gz -C ../alpha
+          shasum -a 256 ../cand/Source/covenant/CovenantShm.h ../alpha/src/covenant/CovenantShm.h ../alpha/src/LinkWorker.h | tee logs/link-file-hashes.txt
+          cmp ../cand/Source/covenant/CovenantShm.h ../alpha/src/covenant/CovenantShm.h
+      - name: Build OMEGA baseline (VST3) and candidate (VST3 + AU), x86_64
+        run: |
+          for t in base cand; do
+            cmake -S ../$t -B ../build-$t -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DOMEGA_CHECK=OFF -DJUCE_DIR="$PWD/../J6"
+          done
+          cmake --build ../build-base --config Release --target OMEGA_VST3 -j 4
+          cmake --build ../build-cand --config Release --target OMEGA_VST3 OMEGA_AU -j 4
+          lipo -info ../build-cand/OMEGA_artefacts/Release/VST3/OMEGA.vst3/Contents/MacOS/OMEGA | tee logs/arch.txt
+      - name: Build ALPHA 0.19.5 (engine + VST3), x86_64
+        run: |
+          cmake -S ../alpha -B ../build-alpha -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DALPHA_PLUGIN=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/../J12"
+          cmake --build ../build-alpha --config Release --target alpha_core alpha_tests Alpha_VST3 -j 4
+          (cd ../build-alpha && ./alpha_tests) > logs/alpha-engine-tests.txt 2>&1; tail -1 logs/alpha-engine-tests.txt
+      - name: Link tests on macOS (Darwin shared memory, real ALPHA engines, forked sessions)
+        run: |
+          clang++ -std=c++17 -O2 -I../alpha/src -ISource tests/LinkTests.cpp ../build-alpha/libalpha_core.a -o ../linktests
+          (cd .. && ./linktests) | tee logs/linktests-macos.txt
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -I../alpha/src -ISource tests/LinkTests.cpp ../alpha/src/AlphaEngine.cpp ../alpha/src/Presets.cpp -o ../linktests-asan
+          (cd .. && ./linktests-asan) > logs/linktests-macos-asan-ubsan.txt 2>&1; tail -1 logs/linktests-macos-asan-ubsan.txt
+          clang++ -std=c++17 -O1 -g -fsanitize=thread -I../alpha/src -ISource tests/LinkTests.cpp ../alpha/src/AlphaEngine.cpp ../alpha/src/Presets.cpp -o ../linktests-tsan
+          (cd .. && ./linktests-tsan) > logs/linktests-macos-tsan.txt 2>&1; tail -1 logs/linktests-macos-tsan.txt
+          grep -q "0 failed" logs/linktests-macos.txt
+      - name: Host gates (real VST3 binaries)
+        run: |
+          cmake -S tests/host -B ../build-host -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DJUCE_DIR="$PWD/../J6"
+          cmake --build ../build-host --config Release -j 4
+          H=../build-host/OmegaLinkHost_artefacts/Release/OmegaLinkHost
+          B=../build-base/OMEGA_artefacts/Release/VST3/OMEGA.vst3; C=../build-cand/OMEGA_artefacts/Release/VST3/OMEGA.vst3
+          A=../build-alpha/Alpha_artefacts/Release/VST3/ALPHA.vst3; O=../out; mkdir -p $O/linked $O/s1 $O/s2
+          {
+          $H render $B $O/base.f32 > $O/base.txt; $H render $C $O/cand.f32 > $O/cand.txt
+          cmp $O/base.f32 $O/cand.f32 && echo "RESULT: 27 configs bit-identical to pinned 0.5.0"; cat $O/cand.txt
+          $H render $B $O/base-st.f32 $O/base.f32.state > /dev/null; $H render $C $O/cand-st.f32 $O/base.f32.state > /dev/null
+          cmp $O/base-st.f32 $O/cand-st.f32 && echo "RESULT: 0.5.0 saved state bit-identical"
+          $H linked $C $A $O/linked
+          $H renderfile $B $O/linked/linked-mix-in.f32 $O/linked/base-on-mix.f32
+          cmp $O/linked/base-on-mix.f32 $O/linked/linked-omega-out.f32 && echo "RESULT: linked OMEGA output bit-identical to baseline"
+          ($H linked $C $A $O/s1 > $O/s1.txt 2>&1 &) ; sleep 1; $H linked $C $A $O/s2 > $O/s2.txt 2>&1; sleep 5
+          sed 's/^/session 1: /' $O/s1.txt; sed 's/^/session 2: /' $O/s2.txt
+          for i in 1 2 3 4 5; do $H bench $B 30 | sed 's/^/base /'; $H bench $C 30 | sed 's/^/cand /'; done
+          } 2>&1 | tee logs/host-gates-macos.txt
+          grep -c "RESULT:" logs/host-gates-macos.txt | grep -q 3
+          if grep -q "\[FAIL\]" logs/host-gates-macos.txt; then exit 1; fi
+      - name: pluginval strictness 10 (candidate VST3 + AU, 3 seeds each)
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip && unzip -q pv.zip
+          mkdir -p ~/Library/Audio/Plug-Ins/Components && cp -R ../build-cand/OMEGA_artefacts/Release/AU/OMEGA.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 3
+          auval -v aufx Omg1 Omga 2>&1 | tee logs/auval.txt | tail -5
+          for s in 1 2 316; do
+            pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --random-seed $s --timeout-ms 1800000 ../build-cand/OMEGA_artefacts/Release/VST3/OMEGA.vst3 > logs/pluginval-vst3-seed$s.txt 2>&1; echo "VST3 seed $s rc=$?" | tee -a logs/pluginval-summary.txt
+            pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --random-seed $s --timeout-ms 1800000 ~/Library/Audio/Plug-Ins/Components/OMEGA.component > logs/pluginval-au-seed$s.txt 2>&1; echo "AU seed $s rc=$?" | tee -a logs/pluginval-summary.txt
+          done
+          if grep -v "rc=0" logs/pluginval-summary.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OMEGA-link-macos-intel-logs
+          path: |
+            logs-env.txt
+            logs/

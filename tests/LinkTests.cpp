@@ -241,7 +241,8 @@ static void b5(const Plan& p, float* o) {   // ALPHA 0.17's mapping of the 10 ba
 // Each host process is one DAW session. Here: this process (session P) plus two other processes on the same machine:
 // session A (its own ALPHA + OMEGA, e.g. a second DAW) and session R (ALPHA only, e.g. a separate bounce/render
 // process). Every one of them uses link group 1.
-static bool segmentExists(uint32_t pid, int g) { char n[64]; cv::segmentName(g, n, sizeof n, pid); std::string p = std::string("/dev/shm") + n; return access(p.c_str(), F_OK) == 0; }
+static bool segmentExists(uint32_t pid, int g) {   // portable (macOS has no /dev/shm): open without O_CREAT
+    char n[64]; cv::segmentName(g, n, sizeof n, pid); const int fd = shm_open(n, O_RDONLY, 0); if (fd < 0) return false; close(fd); return true; }
 
 static void testSessions() {
     auto& hub = Hub::get(); hub.setAutoThread(true);
