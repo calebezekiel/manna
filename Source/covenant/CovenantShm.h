@@ -150,8 +150,10 @@ private:
         struct stat sb {};
         if (::fstat(fd, &sb) != 0) { ::close(fd); return st = LinkStatus::Unavailable; }
         if (sb.st_size == 0) {
-            if (::ftruncate(fd, (off_t) want) != 0) { ::close(fd); return st = LinkStatus::Unavailable; }   // new pages are zero = valid empty bus
-            if (::fstat(fd, &sb) != 0) { ::close(fd); return st = LinkStatus::Unavailable; }
+            // new pages are zero = valid empty bus. Two threads can both see size 0; macOS lets an shm object be
+            // sized only once, so the loser's ftruncate fails: re-read the size and go on if the winner sized it.
+            const bool sized = ::ftruncate(fd, (off_t) want) == 0;
+            if (::fstat(fd, &sb) != 0 || (!sized && sb.st_size == 0)) { ::close(fd); return st = LinkStatus::Unavailable; }
         }
         bool sizeMatches = sb.st_size >= 0 && (size_t) sb.st_size == want;
 #if defined(__APPLE__)

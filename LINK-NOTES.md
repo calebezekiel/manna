@@ -27,6 +27,14 @@ Darwin's `fstat` on a POSIX shm object reports the length rounded up to whole ho
 mark every Mac block Incompatible. `open()` now also accepts exactly the page-rounded size on `__APPLE__` (not any larger
 size); magic + version still guard the contents. Linux/Windows behaviour unchanged.
 
+## Audit fixes (2026-12-16)
+- Reopened session: the first suggestion to each track now goes straight to the plan. Before, a new OMEGA ramped up
+  from 0 at 1 dB per second, so a Follow ALPHA reloaded at -2.5 dB was pulled to -1.0 dB and back over ~3 s (test:
+  worst detour 1.5 dB before, 0.0 dB after). Later changes are still limited to 1 dB per decision.
+- macOS: an shm object can be sized only once. If ALPHA and OMEGA create the block at the same moment, the second
+  `ftruncate` fails; `open()` now re-reads the size and continues instead of turning the link off. (Linux allows
+  re-sizing, so this path is reviewed but only exercisable on a Mac.)
+
 ## Session scope (no cross-linking between host sessions)
 The block is **one per host process**: `/316cov1.p<pid>.g<group>` (Windows `Local\316cov1.p<pid>.g<group>`).
 A DAW session is one process, so ALPHA and OMEGA in it always meet; two DAWs, two DAW instances, or a DAW plus a
@@ -68,7 +76,7 @@ run by hand for these results; the script as a whole was syntax-checked, not run
 | OMEGA.vst3 + 4 ALPHA.vst3 as separate binaries, one process | suggestion arrives; Follow (bass) latched −1.0 dB / 80 Hz −0.5 dB; Suggest ALPHAs 0.0 |
 | Session recall + offline bounce, twice | latched value kept; two bounces bit-identical |
 | Default link settings add nothing to OMEGA's state | PASS |
-| Link tests (synthetic, separate sessions + kill −9, block lifetime, 4 real ALPHA engines) | **35/35**; TSan 35/35 clean; ASan+UBSan 35/35 clean |
+| Link tests (synthetic, separate sessions + kill −9, block lifetime, 4 real ALPHA engines) | **37/37**; TSan 37/37 clean; ASan+UBSan 37/37 clean |
 | Separate sessions: this process + a second "DAW" (ALPHA+OMEGA) + a render process (ALPHA only), all group 1 | each OMEGA leads and sees only its own 2 ALPHAs; render-process ALPHA never sees an OMEGA; no blocks left after exit |
 | Two OmegaLinkHost processes each running OMEGA.vst3 + 4 ALPHA.vst3 at the same time | both pass, same values as a solo run (bass −1.0 dB); 0 blocks left |
 | ALPHA 0.17 engine tests with the companion patch | 95/95 (same count as 0.17 proof) |

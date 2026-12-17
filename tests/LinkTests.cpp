@@ -86,7 +86,7 @@ static void testSynthetic() {
     bool bounds = true; for (auto* t : all) bounds = bounds && inBounds(bus.slots[t->slot]);
     check(om.liveTracks.load() == 3 && firstSendAt >= startT + 3000, "Warm-up: no suggestion until a track has played 3 s",
           fmt("first send %.2f s after the tracks started", (firstSendAt - startT) / 1000.0));
-    check(bounds && maxFirstMove <= kMaxMoveDb + 1e-6f, "Limits: every suggestion inside -6..+3 dB level / +-3 dB per band, on the 0.5 dB grid, first move <= 1 dB",
+    check(bounds, "Limits: every suggestion inside -6..+3 dB level / +-3 dB per band, on the 0.5 dB grid (first send = the plan)",
           fmt("largest first move %.1f dB", maxFirstMove));
     // converged plan = decide() on the same data, and then quiet
     TrackView tv[8]; int n = hub.copyTracks(&om, tv, 8);
@@ -95,7 +95,7 @@ static void testSynthetic() {
     bool conv = n == 3;
     for (int i = 0; i < n && i < 3; ++i) { conv = conv && std::fabs(tv[i].sent.levelDb - pl[i].levelDb) < 0.01f; for (int q = 0; q < kBands; ++q) conv = conv && std::fabs(tv[i].sent.bandDb[q] - pl[i].bandDb[q]) < 0.05f; }
     const uint64_t s0 = om.sends.load(); for (int i = 0; i < 300; ++i) { tick(bus, all, T); hub.pollAt(T += 33); }
-    check(conv && om.sends.load() == s0, "Steady music: suggestions converge to the plan, then nothing more is sent (no flutter)",
+    check(conv && om.sends.load() == s0, "Steady music: suggestions sit on the plan, then nothing more is sent (no flutter)",
           fmt("vocal %.1f dB, bass %.1f dB, keys %.1f dB", tv[0].sent.levelDb, tv[1].sent.levelDb, tv[2].sent.levelDb));
     cv::Suggestion kg; cv::readSuggestion(bus.slots[k.slot], kg);
     check(kg.bandGainDb[6] <= -1.0f && kg.bandGainDb[7] <= -1.0f, "Unmasking: keys get room at 2-4 kHz while a vocal plays", fmt("keys 2k %.1f, 4k %.1f dB", kg.bandGainDb[6], kg.bandGainDb[7]));
@@ -118,7 +118,11 @@ static void testSynthetic() {
     for (int i = 0; i < 60; ++i) { tick(bus, all, T); hub.pollAt(T += 33); }   // 2 s: past the 1.5 s stale window
     cv::Suggestion vb; cv::readSuggestion(bus.slots[v.slot], vb);
     b.s.lufsShort = -24; k.s.lufsShort = -28;                     // the mix changes while the vocal is gone
-    for (int i = 0; i < 300; ++i) { tick(bus, all, T); hub.pollAt(T += 33); }
+    float maxStep = 0; int moves = 0; cv::Suggestion prevB; cv::readSuggestion(bus.slots[b.slot], prevB);
+    for (int i = 0; i < 300; ++i) { tick(bus, all, T); hub.pollAt(T += 33);
+        cv::Suggestion nb; cv::readSuggestion(bus.slots[b.slot], nb);
+        if (nb.serial != prevB.serial) { ++moves; maxStep = std::max(maxStep, std::fabs(nb.levelDb - prevB.levelDb)); for (int q = 0; q < kBands; ++q) maxStep = std::max(maxStep, std::fabs(nb.bandGainDb[q] - prevB.bandGainDb[q])); prevB = nb; } }
+    check(moves > 0 && maxStep <= kMaxMoveDb + 1e-6f, "Rate limit: once a track has a suggestion, later changes move at most 1 dB per decision", fmt("%.0f moves, largest %.1f dB", moves, maxStep));
     cv::Suggestion va; cv::readSuggestion(bus.slots[v.slot], va);
     n = hub.copyTracks(&om, tv, 8); bool vLive = true; for (int i = 0; i < n; ++i) if (tv[i].slot == v.slot) vLive = tv[i].live;
     check(!vLive && va.serial == vb.serial && om.liveTracks.load() == 2, "Stale ALPHA (no heartbeat 1.5 s): left out of the mix, its last suggestion held untouched");
@@ -348,11 +352,15 @@ static void testRealAlphas() {
     check(same, "Session recall: the Follow ALPHA reloads with Follow on and the same latched values");
     // reconnect: a new OMEGA (e.g. the session reopened) leads again and lands on the same values
     Client om2; om2.group = 1; hub.add(&om2);
-    for (int i = 0; i < 9000 / 33; ++i) { for (auto* a : all) a->run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33)); }
+    float worstDev = 0.0f;                                    // how far the Follow ALPHA's latched level wanders while relinking
+    for (int i = 0; i < 9000 / 33; ++i) { for (auto* a : all) a->run(1600); std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        worstDev = std::max(worstDev, std::fabs(bas.e.params().linkLevelDb.load() - keptLevel)); }
     TrackView tv2[8]; const int n2 = hub.copyTracks(&om2, tv2, 8); TrackView b2{}; for (int i = 0; i < n2; ++i) if (tv2[i].slot == lw.slotOf(&bas.e)) b2 = tv2[i];
     check(voc.e.linkConnected.load() && b2.sentSerial > tb.sentSerial && std::fabs(b2.sent.levelDb - tb.sent.levelDb) <= 0.5f,
           "Reconnect: a new OMEGA leads, its serials are accepted, and the bass lands within one 0.5 dB step of before",
           fmt("before %.1f dB, after %.1f dB", tb.sent.levelDb, b2.sent.levelDb));
+    check(worstDev <= 0.5f + 1e-6f, "Reconnect (session reopened): the Follow ALPHA's latched level never wanders more than one 0.5 dB step on the way",
+          fmt("worst detour %.1f dB from the saved %.1f dB", worstDev, keptLevel));
     hub.remove(&om2); for (auto* a : all) lw.remove(&a->e);
 }
 

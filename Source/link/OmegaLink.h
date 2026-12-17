@@ -38,7 +38,7 @@ constexpr uint64_t kDecideEveryMs  = 1000;   // suggestions change at most once 
 constexpr uint64_t kWarmupMs       = 3000;   // a track must be live this long before OMEGA suggests anything
 constexpr float    kActiveLufs     = -60.0f; // quieter than this = not playing (held, not counted in the mix)
 constexpr float    kStepDb         = 0.5f;   // suggestions are quantised to this and only resent on a change
-constexpr float    kMaxMoveDb      = 1.0f;   // per decision, per value (Follow then smooths on ALPHA's side)
+constexpr float    kMaxMoveDb      = 1.0f;   // per decision, per value, after the first send (Follow then smooths on ALPHA's side)
 
 // ---------------------------------------------------------------------------------------------------------------
 // The brain: a pure function of what the tracks published. Deterministic (same input = same output).
@@ -278,8 +278,12 @@ private:
             auto& t = c.tracks[i];
             if (t.token == 0 || !t.in.active) continue;            // silent / stale / warming up: hold what was sent
             Plan next = t.sent; bool changed = !t.everSent;
+            // First send to a track goes straight to the plan: OMEGA cannot read what a Follow ALPHA latched last
+            // session, and ramping up from 0 would pull a reopened session's tracks away from their saved values
+            // for seconds. Later changes move at most kMaxMoveDb per decision.
+            const float maxMove = t.everSent ? kMaxMoveDb : 2.0f * covenant::kMaxSuggestDb + 6.0f;
             auto step = [&](float& cur, float target) {
-                const float v = quantise(cur + clampf(target - cur, -kMaxMoveDb, kMaxMoveDb));
+                const float v = quantise(cur + clampf(target - cur, -maxMove, maxMove));
                 if (std::fabs(v - cur) >= 0.5f * kStepDb) { cur = v; changed = true; }
             };
             step(next.levelDb, plans[i].levelDb);
