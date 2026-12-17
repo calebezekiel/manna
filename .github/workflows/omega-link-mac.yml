@@ -42,7 +42,8 @@ jobs:
           lipo -info ../build-cand/OMEGA_artefacts/Release/VST3/OMEGA.vst3/Contents/MacOS/OMEGA | tee logs/arch.txt
       - name: Build ALPHA 0.19.5 (engine + VST3), x86_64
         run: |
-          cmake -S ../alpha -B ../build-alpha -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DALPHA_PLUGIN=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/../J12"
+          # CI-only workaround: ALPHA 0.19.5 has an unused private field that Apple clang -Werror rejects (reported to the ALPHA thread)
+          cmake -S ../alpha -B ../build-alpha -DCMAKE_CXX_FLAGS=-Wno-error=unused-private-field -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DALPHA_PLUGIN=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/../J12"
           cmake --build ../build-alpha --config Release --target alpha_core alpha_tests Alpha_VST3 -j 4
           (cd ../build-alpha && ./alpha_tests) > logs/alpha-engine-tests.txt 2>&1; tail -1 logs/alpha-engine-tests.txt
       - name: Link tests on macOS (Darwin shared memory, real ALPHA engines, forked sessions)
